@@ -1,6 +1,6 @@
 # capslock-review
 
-`capslock-review` compares Google [`capslock`](https://github.com/google/capslock) JSON capability reports between a base revision and a head revision, scores added and removed capabilities against `.capslock-review.yaml`, and renders a Markdown report for pull request comments.
+`capslock-review` compares Google [`capslock`](https://github.com/google/capslock) JSON capability reports between a base revision and a head revision, detects added capabilities, removed capabilities, new call paths to existing capabilities, and optional `go.mod` `replace` directive changes against `.capslock-review.yaml`, and renders a Markdown report for pull request comments.
 
 The Go binary reads local files only and contains no GitHub API client. A companion GitHub Composite Action (`action.yml`) and sample workflow (`.github/workflows/capslock-review.yml`) handle checkouts, running `capslock`, and posting sticky pull request comments via `marocchino/sticky-pull-request-comment`.
 
@@ -12,6 +12,8 @@ Install `capslock` and `capslock-review`:
 go install github.com/google/capslock/cmd/capslock@v0.3.4
 go install github.com/sunecosuri/capslock-review/cmd/capslock-review@latest
 ```
+
+`capslock` must be built with a Go toolchain at least as new as the `go` directive in the target module's `go.mod`. Avoid reusing an older prebuilt or cached `capslock` binary when analyzing a module that requires a newer Go version.
 
 To build from a local checkout instead, run:
 
@@ -35,6 +37,8 @@ capslock-review --base base.json --head head.json
 | :--- | :--- | :--- | :--- |
 | `--base` | Yes | `""` | Path to the base `capslock -output=json` file. |
 | `--head` | Yes | `""` | Path to the head `capslock -output=json` file. |
+| `--base-go-mod` | No | `""` | Path to the base `go.mod` file for `replace` directive diffs. Must be paired with `--head-go-mod`. |
+| `--head-go-mod` | No | `""` | Path to the head `go.mod` file for `replace` directive diffs. Must be paired with `--base-go-mod`. |
 | `--config` | No | `.capslock-review.yaml` | Path to the policy file. If omitted and `.capslock-review.yaml` is absent in the working directory, built-in defaults apply. If passed explicitly and missing, the command exits with code `1`. |
 | `--output` | No | stdout | File path where the Markdown report is written. |
 | `--verdict-output` | No | `""` | File path where a single-line JSON verdict summary is written. Can be combined with `--output` or stdout. |
@@ -44,20 +48,21 @@ capslock-review --base base.json --head head.json
 Exit codes:
 
 - `0`: Report generated (both safe and new-capability verdicts exit `0`).
-- `1`: Failed to read or parse config, input JSON, or write `--output`, `--verdict-output`, or `--evidence-output`.
-- `2`: Invalid flags, unexpected positional arguments, or missing `--base` or `--head`.
+- `1`: Failed to read or parse config, input JSON, `go.mod` files, or write `--output`, `--verdict-output`, or `--evidence-output`.
+- `2`: Invalid flags, unexpected positional arguments, missing `--base` or `--head`, or passing only one of `--base-go-mod` or `--head-go-mod`.
 
 When `--verdict-output` is set, `capslock-review` writes a JSON object with this schema:
 
 ```json
-{"verdict":"new_capabilities","added":3,"removed":0,"ignored":0,"high":2,"medium":1,"low":0}
+{"verdict":"new_capabilities","added":3,"removed":0,"new_paths":0,"ignored":0,"high":2,"medium":1,"low":0}
 ```
 
-- `verdict`: `"new_capabilities"` when one or more non-ignored capabilities are added, or `"no_new_capabilities"` otherwise.
+- `verdict`: `"new_capabilities"` when one or more non-ignored capabilities are added, or `"no_new_capabilities"` otherwise. New paths to existing capabilities do not change `verdict`.
 - `added`: Count of non-ignored added capability grants.
 - `removed`: Count of non-ignored removed capability grants.
-- `ignored`: Total count of added and removed capability grants ignored by configuration.
-- `high`, `medium`, `low`: Counts of non-ignored added grants by severity.
+- `new_paths`: Count of non-ignored existing `(package, capability)` grants with new `via` packages or new call paths.
+- `ignored`: Total count of added, removed, and new-path findings ignored by configuration.
+- `high`, `medium`, `low`: Counts of non-ignored added grants by severity (separate from `new_paths`).
 
 ### Evidence pack (`--evidence-output` and `--embed-evidence`)
 
@@ -72,8 +77,10 @@ When `--evidence-output` is set, `capslock-review` writes pretty-printed version
   "counts": {
     "added": 3,
     "removed": 0,
+    "new_paths": 0,
     "ignored_added": 0,
     "ignored_removed": 0,
+    "ignored_new_paths": 0,
     "high": 2,
     "medium": 1,
     "low": 0
@@ -86,6 +93,7 @@ When `--evidence-output` is set, `capslock-review` writes pretty-printed version
       "head_version": "v1.1.0"
     }
   ],
+  "module_replaces": [],
   "added": [
     {
       "package": "example.com/sampleapp",
@@ -112,6 +120,7 @@ When `--evidence-output` is set, `capslock-review` writes pretty-printed version
       "call_paths_truncated": false
     }
   ],
+  "new_paths": [],
   "removed": []
 }
 ```
@@ -119,9 +128,11 @@ When `--evidence-output` is set, `capslock-review` writes pretty-printed version
 Key fields and rules:
 
 - `modules[]`: Base-to-head Go module changes (`added`, `removed`, or `updated`), omitting empty version fields.
+- `module_replaces[]`: Base-to-head `go.mod` `replace` directive changes (`added`, `removed`, or `changed`) when `--base-go-mod` and `--head-go-mod` are provided.
 - `added[].module`: `null` when no external module matches the package import path (for example, the main module), or `{ "path", "base_version", "head_version" }` using the longest matching module prefix.
 - `added[].new_functions`: Sorted distinct function names in the head grant minus functions in the base grant for the same `(package, capability)` key.
 - `added[].call_paths`, `call_path_count`, `call_paths_truncated`: Up to `10` call paths by default (`MaxEvidenceCallPathsPerGrant`). `call_path_count` records the total before capping, and `call_paths_truncated` is `true` when included paths are fewer than `call_path_count`.
+- `new_paths[]`: Existing `(package, capability)` grants with newly introduced `via` packages or line-number-independent call paths, including `became_direct`, `new_via_packages`, `new_functions`, `call_paths`, `call_path_count`, and `call_paths_truncated` (subject to the same per-grant cap and staged embedding degradation).
 - `removed[]`: Basic identifiers only (`package`, optional `package_name`, `capability`, and `severity`).
 
 When `--embed-evidence` is set, `capslock-review` appends the JSON inside a collapsed `<details><summary>Evidence (JSON)</summary>...</details>` block at the end of the Markdown report while keeping the combined output within GitHub's comment limit (`64,000` runes). The human-readable report body comes first. If the combined comment exceeds `64,000` runes, `capslock-review` retries embedding with per-grant call-path caps of `5`, `2`, `1`, and `0`. If even cap `0` does not fit, it omits the JSON and appends a complete `<details>` block advising callers to use `--evidence-output` instead.
@@ -153,7 +164,7 @@ Severity lookup checks keys in four steps:
 3. Parent prefix before `/` (for example, `MODIFY_SYSTEM_STATE`) in `capabilities`, then in built-in defaults.
 4. `default_severity`.
 
-Capabilities assigned `ignore` do not appear in the added or removed tables and do not trigger a new-capabilities warning. The summary still reports how many grants were ignored.
+Capabilities assigned `ignore` do not appear in the added, new-path, or removed tables and do not trigger a new-capabilities warning. The summary still reports how many findings were ignored.
 
 ### Example `.capslock-review.yaml`
 
@@ -174,7 +185,7 @@ capabilities:
 `action.yml` and `.github/workflows/capslock-review.yml` split responsibilities cleanly:
 
 - **Caller workflow (`.github/workflows/capslock-review.yml`)** owns triggers (`pull_request` on `**/go.mod` and `**/go.sum`), bot filtering (`dependabot[bot]` and `renovate[bot]`), `GITHUB_TOKEN` permissions, checking out the `base` and `head` commits, setting up Go, and installing `capslock`. Keeping `actions/checkout` in the workflow lets repositories configure custom fetch depths, private submodules, or sparse checkouts. When `post-comment` is `"false"`, the caller workflow can also compose `outputs.report-path` with output from other tools into one pull request comment.
-- **Composite Action (`action.yml`)** checks out nothing itself. It validates the target directories, builds `capslock-review` from the action checkout when not already on `PATH`, runs `capslock` in both the base and head directories, runs `capslock-review`, posts or updates the pull request comment with `marocchino/sticky-pull-request-comment@v3` unless `post-comment` is `"false"`, and optionally adds or removes a pull request label with `gh`.
+- **Composite Action (`action.yml`)** checks out nothing itself. It validates the target directories, builds `capslock-review` from the action checkout when not already on `PATH`, runs `capslock` in both the base and head directories, passes `--base-go-mod` and `--head-go-mod` automatically when `go.mod` exists in both directories, runs `capslock-review`, posts or updates the pull request comment with `marocchino/sticky-pull-request-comment` (pinned to a commit SHA) unless `post-comment` is `"false"`, and optionally adds or removes pull request labels with `gh`.
 
 ### Workflow example
 
@@ -229,6 +240,10 @@ jobs:
           label-on-new-capabilities: "capslock-review"
 ```
 
+Note on Go toolchain setup:
+
+- In CI, run `actions/setup-go` with `go-version-file: head/go.mod` before installing `capslock` (`go install github.com/google/capslock/cmd/capslock@v0.3.4`). `capslock` must be built with a Go toolchain at least as new as the head revision's `go` directive, so avoid installing an older prebuilt or cached `capslock` binary.
+
 Note on checkout refs:
 
 - On `pull_request`, omitting `ref` checks out the PR merge commit (`refs/pull/<number>/merge`), so `HEAD^1` is the base branch at merge time and the diff excludes unrelated commits merged to the base branch after the PR opened. On `pull_request_target`, `actions/checkout` defaults to the base branch instead, so set `ref: refs/pull/${{ github.event.pull_request.number }}/merge` explicitly.
@@ -236,15 +251,16 @@ Note on checkout refs:
 
 ### Pull request labeling and permissions
 
-Set `label-on-new-capabilities` to a label name to make the label track the current verdict on `pull_request` and `pull_request_target` events:
+Set `label-on-new-capabilities` to track the `verdict`, and optionally set `label-on-new-paths` to track `new_paths > 0`, on `pull_request` and `pull_request_target` events:
 
-- When `verdict` is `new_capabilities`, `action.yml` adds the label to the pull request and runs `gh label create` first if the label does not exist in the repository yet.
-- When `verdict` is `no_new_capabilities`, `action.yml` removes the label if it is currently on the pull request. Re-running on `synchronize` removes stale labels when new capabilities are resolved.
-- When `label-on-new-capabilities` is empty (the default), the labeling step is skipped and existing behavior does not change.
+- `label-on-new-capabilities`: Added when `verdict` is `new_capabilities` and removed when `verdict` is `no_new_capabilities`.
+- `label-on-new-paths`: Added when `new_paths > 0` and removed when `new_paths` is `0`. This lets repositories flag new call paths to existing capabilities independently of the two-value `verdict`.
+- When either label does not exist in the repository yet, `action.yml` runs `gh label create` before applying it. Re-running on `synchronize` removes stale labels once findings are resolved.
+- When either input is empty (the default), that label is skipped.
 
 Label operations require `pull-requests: write` to add or remove labels on a pull request, and `issues: write` if the label does not exist in the repository yet and must be created with `gh label create`.
 
-If `gh` fails to inspect, create, or update the label, the action fails the workflow job. This matches the sticky comment step (`marocchino/sticky-pull-request-comment@v3`) and prevents a silent permission error from leaving a pull request with new capabilities unlabeled.
+If `gh` fails to inspect, create, or update a label, the action fails the workflow job. This matches the sticky comment step (`marocchino/sticky-pull-request-comment`) and prevents a silent permission error from leaving a pull request unlabeled.
 
 GitHub treats `dependabot[bot]` `pull_request` events as untrusted and downgrades `GITHUB_TOKEN` to read-only even when `pull-requests: write` and `issues: write` are set. For Dependabot pull requests, neither sticky comments nor PR label edits can run directly inside `pull_request`. For Renovate pull requests pushed to branches in the same repository, `pull-requests: write` and `issues: write` work directly. For Dependabot pull requests, either read `outputs.verdict` and upload `outputs.report-path` from `pull_request` to apply comments and labels in a `workflow_run` workflow, or review your repository's `pull_request_target` security policy before enabling write tokens.
 
@@ -369,6 +385,7 @@ jobs:
 | `post-comment` | No | `"true"` | Post or update the sticky pull request comment with the generated report (including collapsed evidence JSON). Set to `"false"` to skip generating the embedded comment and skip the sticky comment step. Report generation, `report-path`, `evidence-path`, `verdict` outputs, and label sync still run. |
 | `comment-header` | No | `capslock-review` | Sticky comment identifier passed to `marocchino/sticky-pull-request-comment`. |
 | `label-on-new-capabilities` | No | `""` | Pull request label added when `verdict` is `new_capabilities` and removed when `verdict` is `no_new_capabilities`. Leave empty to disable labeling. |
+| `label-on-new-paths` | No | `""` | Pull request label added when `new_paths > 0` and removed when `new_paths` is `0`. Leave empty to disable labeling. |
 | `github-token` | No | `${{ github.token }}` | Token passed to `marocchino/sticky-pull-request-comment` and `gh` for PR label updates. |
 
 | Output | Description |
@@ -376,6 +393,7 @@ jobs:
 | `report-path` | Path to the generated plain Markdown report file (without embedded evidence JSON). |
 | `evidence-path` | Path to the generated machine-readable evidence JSON file. |
 | `verdict` | Analysis verdict (`new_capabilities` or `no_new_capabilities`). |
+| `new-paths` | Count of non-ignored new paths to existing capability grants. |
 
 ## PR comment preview
 

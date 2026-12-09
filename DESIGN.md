@@ -15,11 +15,13 @@ capslock-review/
 │   │   └── types.go         # Wire DTOs and normalized Snapshot domain types
 │   ├── config/
 │   │   └── config.go        # .capslock-review.yaml loader, defaults, validation
+│   ├── gomod/
+│   │   └── gomod.go         # go.mod replace directive parser (golang.org/x/mod/modfile)
 │   └── review/
-│       ├── analyze.go       # Package x capability diffing and risk scoring
+│       ├── analyze.go       # Package x capability diffing, new-path diffing, replace diffing, scoring
 │       ├── evidence.go      # Version-1 machine-readable evidence JSON renderer
 │       ├── markdown.go      # Markdown rendering, evidence embedding, safe truncation
-│       ├── types.go         # Report, Diff, Severity, and Verdict domain types
+│       ├── types.go         # Report, Diff, ModuleReplace, Severity, and Verdict domain types
 │       └── verdict.go       # Machine-readable verdict JSON encoding
 ├── testdata/
 │   ├── base.json            # Real capslock v0.3.4 output (FILES, NETWORK, UNANALYZED)
@@ -27,6 +29,7 @@ capslock-review/
 │   ├── reduced.json         # Real output with NETWORK and UNANALYZED removed
 │   └── pure.json            # Real output for a pure module with zero capabilities
 ├── .github/
+│   ├── dependabot.yml       # Weekly github-actions dependency updates
 │   └── workflows/
 │       └── capslock-review.yml
 ├── action.yml
@@ -68,7 +71,7 @@ Boundary parsing converts wire JSON into normalized domain types once at the edg
 - `Snapshot`: normalized output of one `capslock` run, containing `Grants map[GrantKey]Grant`, `Modules map[string]string` (`module path -> version`), and `Packages []string`.
 - `Severity` (`uint8` enum): ordered levels `SeverityIgnore` (`0`), `SeverityLow` (`1`), `SeverityMedium` (`2`), `SeverityHigh` (`3`).
 - `Verdict` (`uint8` enum): `VerdictSafe` (zero non-ignored capabilities added) or `VerdictReviewRequired` (one or more non-ignored capabilities added).
-- `Report`: final evaluation output containing `Verdict`, `Added []CapabilityChange`, `Removed []CapabilityChange`, `IgnoredAdded int`, `IgnoredRemoved int`, `ModuleDiffs []ModuleDiff`, and `CountsBySeverity map[Severity]int`.
+- `Report`: final evaluation output containing `Verdict`, `Added []CapabilityChange`, `NewPaths []CapabilityChange`, `Removed []CapabilityChange`, `IgnoredAdded int`, `IgnoredNewPaths int`, `IgnoredRemoved int`, `ModuleDiffs []ModuleDiff`, `ModuleReplaces []ModuleReplaceDiff`, and `CountsBySeverity map[Severity]int`.
 
 ## YAML configuration schema
 
@@ -103,22 +106,23 @@ Severity resolution checks an exact normalized capability name first (such as `M
 
 ## Processing flow
 
-1. **CLI boundary (`cmd/capslock-review`)**: Parse `--base`, `--head`, `--config`, `--output`, `--verdict-output`, `--evidence-output`, and `--embed-evidence`. Require `--base` and `--head` file paths.
+1. **CLI boundary (`cmd/capslock-review`)**: Parse `--base`, `--head`, `--base-go-mod`, `--head-go-mod`, `--config`, `--output`, `--verdict-output`, `--evidence-output`, and `--embed-evidence`. Require `--base` and `--head` file paths, and require `--base-go-mod` and `--head-go-mod` to be paired if either is set (exit `2` otherwise).
 2. **Load configuration (`internal/config`)**: Decode YAML with `gopkg.in/yaml.v3` using strict field checking (`KnownFields(true)`). Validate `version`, `default_severity`, and every override value, and normalize capability keys.
-3. **Parse snapshots (`internal/capslock`)**: Read `--base` and `--head` JSON files into `Snapshot` values. Normalize `capabilityName` (falling back to `strings.TrimPrefix(capability, "CAPABILITY_")`), aggregate function-level entries by `(packageDir, capability)`, and extract `ViaPackages`, `Functions`, and `Modules`.
+3. **Parse snapshots and `go.mod` files (`internal/capslock`, `internal/gomod`)**: Read `--base` and `--head` JSON files into `Snapshot` values. Normalize `capabilityName` (falling back to `strings.TrimPrefix(capability, "CAPABILITY_")`), aggregate function-level entries by `(packageDir, capability)`, and extract `ViaPackages`, `Functions`, and `Modules`. When `--base-go-mod` and `--head-go-mod` are set, parse `replace` directives via `golang.org/x/mod/modfile`.
 4. **Analyze diff and risk (`internal/review`)**:
    - Compute `Added` (`head` minus `base`) and `Removed` (`base` minus `head`) grants, plus `NewFunctions` and longest-prefix module association (`ModulePath`, `ModuleBaseVersion`, `ModuleHeadVersion`).
-   - Apply effective severities. Exclude `ignore` entries from `Added` and `Removed` while counting them in `IgnoredAdded` and `IgnoredRemoved`.
-   - Set `VerdictSafe` when `len(Added) == 0` (no change or removals only), and `VerdictReviewRequired` otherwise.
-   - Sort changes by severity descending, capability ascending, and `packageDir` ascending.
-   - Compute `ModuleDiffs` (added, removed, and version-updated modules).
+   - For keys present in both `base` and `head`, detect new `ViaPackages` and new `CallPaths` compared via line-number-independent `capslock.CallPathSignature` (`depPath` + step `package` and `name`), keeping `NewFunctions` and `BecameDirect` (`!base.Direct && head.Direct`) as auxiliary metadata in `NewPaths`.
+   - Apply effective severities. Exclude `ignore` entries from `Added`, `NewPaths`, and `Removed` while counting them in `IgnoredAdded`, `IgnoredNewPaths`, and `IgnoredRemoved`.
+   - Keep `NewPaths` severity counts separate from `CountsBySeverity` (which tracks `Added` grants only). Set `VerdictSafe` when `len(Added) == 0` (even when `len(NewPaths) > 0`), and `VerdictReviewRequired` otherwise.
+   - Sort `Added`, `NewPaths`, and `Removed` by severity descending, capability ascending, and `packageDir` ascending.
+   - Compute `ModuleDiffs` (added, removed, and version-updated modules) and `ModuleReplaces` (added, removed, and changed `go.mod` `replace` directives).
 5. **Render Markdown and truncate (`internal/review`)**:
-   - Render the summary header (`✅ No new capabilities` or `⚠️ New capabilities detected`), counts, and module version changes.
-   - Render the added and removed capability tables.
-   - Render call paths inside collapsible `<details>` blocks.
+   - Render the summary header (`✅ No new capabilities` or `⚠️ New capabilities detected`), omitting LGTM wording and explicitly recommending review when `VerdictSafe` has `len(NewPaths) > 0`.
+   - Render `Module changes` (when `ModuleDiffs` or `ModuleReplaces` is non-empty), `Added capabilities`, `New paths to existing capabilities`, and `Removed capabilities` tables.
+   - Render call paths for both `Added` and `NewPaths` inside collapsible `<details>` blocks.
    - Enforce a character budget of `64,000` runes (safe margin under GitHub's `65,536`-character PR comment limit) using structural section assembly so table rows, UTF-8 runes, and `<details>` tags are never cut mid-construct. Append an explicit truncation notice when content is omitted.
-   - When `--embed-evidence` is enabled, append a collapsed `<details><summary>Evidence (JSON)</summary>...</details>` block via `RenderMarkdownWithEvidence`, stepping down embedded call-path caps (`10`, `5`, `2`, `1`, `0`) or falling back to an omission notice if needed to stay within `64,000` runes.
-6. **Emit output (`cmd/capslock-review`)**: Write the Markdown report to `--output` if set, or to stdout. If `--verdict-output` is set, write the JSON verdict summary (`{"verdict": ..., "added": ..., "removed": ..., "ignored": ..., "high": ..., "medium": ..., "low": ...}`) to that path. If `--evidence-output` is set, write the version-1 evidence JSON pack to that path.
+   - When `--embed-evidence` is enabled, append a collapsed `<details><summary>Evidence (JSON)</summary>...</details>` block via `RenderMarkdownWithEvidence`, stepping down embedded call-path caps (`10`, `5`, `2`, `1`, `0`) across both `added` and `new_paths` or falling back to an omission notice if needed to stay within `64,000` runes.
+6. **Emit output (`cmd/capslock-review`)**: Write the Markdown report to `--output` if set, or to stdout. If `--verdict-output` is set, write the JSON verdict summary (`{"verdict": ..., "added": ..., "removed": ..., "new_paths": ..., "ignored": ..., "high": ..., "medium": ..., "low": ...}`) to that path. If `--evidence-output` is set, write the version-1 evidence JSON pack to that path.
 
 ## Design decisions
 
@@ -126,7 +130,7 @@ Severity resolution checks an exact normalized capability name first (such as `M
 
 Importing `github.com/google/capslock/proto` and `google.golang.org/protobuf` would pull `capslock` and its protobuf/tooling graph into `go.mod` solely to read one JSON file. In addition, `protojson.Unmarshal` rejects unknown fields by default and rejects unknown enum values if a newer `capslock` binary introduces a new `Capability` or `CapabilityType` enum value.
 
-Using minimal `encoding/json` DTOs in `internal/capslock` with `flexInt64` (accepting string-encoded and numeric `int64`), string-typed enum fields, and unknown-field tolerance keeps `go.mod` restricted to the Go standard library and `gopkg.in/yaml.v3`. It also insulates `capslock-review` from `capslock`'s pre-1.0 schema additions.
+Using minimal `encoding/json` DTOs in `internal/capslock` with `flexInt64` (accepting string-encoded and numeric `int64`), string-typed enum fields, and unknown-field tolerance keeps `go.mod` restricted to the Go standard library, `gopkg.in/yaml.v3`, and `golang.org/x/mod` (with zero transitive dependencies). It also insulates `capslock-review` from `capslock`'s pre-1.0 schema additions.
 
 ### 2. Normalize capability names at the boundary
 
@@ -167,3 +171,24 @@ Human reviewers often cannot tell from a capability table alone whether a new ca
 - **Call-path capping with totals**: `RenderEvidenceJSON` caps each added grant at `MaxEvidenceCallPathsPerGrant` (`10`) call paths to keep standalone evidence files bounded while recording `call_path_count` (total before capping) and `call_paths_truncated` (`true` when capped).
 - **Staged degradation for comment embedding**: `RenderMarkdownWithEvidence` treats the human-readable Markdown body as primary within `MaxCommentRunes` (`64,000`). It first tries appending the evidence block at cap `10`, then retries caps `5`, `2`, `1`, and `0`. If even cap `0` exceeds `MaxCommentRunes`, it renders the plain body within a reduced budget and appends a complete `<details>` block containing an omission note directing callers to `--evidence-output`, guaranteeing valid UTF-8, intact code fences, and balanced `<details>` tags.
 - **Action output split**: `action.yml` always runs `capslock-review` without `--embed-evidence` to produce `outputs.report-path` (plain Markdown) and `outputs.evidence-path` (`evidence.json`). Only when `post-comment` is enabled does it run a second pass with `--embed-evidence` to write a separate `comment-path` file for `marocchino/sticky-pull-request-comment`. Callers composing combined comments with `post-comment: "false"` keep a small plain `report-path` and can inspect `evidence-path` separately.
+
+### 9. New call paths to existing capability grants (`#1`)
+
+Packages near the top of the import graph (such as `cmd/*`) often hold `EXEC`, `NETWORK`, or `FILES` in the base snapshot already. When an updated dependency introduces a new call path into one of those capabilities, package-level `(packageDir, capability)` set difference alone misses the change.
+
+- **Line-number-independent signature**: `capslock.CallPathSignature` keys each path by `depPath` plus every step's `package` and `name`, excluding `site` (`filename`, `line`, `column`). Routine line shifts in unchanged call chains (such as `testdata/base.json` -> `testdata/head.json`) do not fire false positives.
+- **Preserved two-value verdict and separated counts**: `Analyze` reports existing grants with new `ViaPackages` or new `CallPaths` in `Report.NewPaths` (with `NewFunctions` and `BecameDirect` as auxiliary context), applies `SeverityResolver` including `ignore`, and keeps `CountsBySeverity` dedicated to `Added` grants. `Verdict` stays binary (`no_new_capabilities` / `new_capabilities`) for backward compatibility, while the Markdown summary omits LGTM wording when `len(NewPaths) > 0` and recommends review. `action.yml` exposes opt-in `label-on-new-paths` for repositories that want a dedicated PR label when `new_paths > 0`.
+- **Additive JSON keys without `"verdict"`**: `action.yml` extracts `verdict` with a greedy `sed` pattern (`.*"verdict"...`), so additive keys in `--verdict-output` must never contain `"verdict"` as a substring; `new_paths` satisfies this constraint. Evidence schema `version: 1` adds `counts.new_paths`, `counts.ignored_new_paths`, and `new_paths[]` additively and degrades `new_paths[]` call paths alongside `added[]` when embedding comments.
+
+### 10. Using `golang.org/x/mod/modfile` for `go.mod` `replace` diffing (`#2`)
+
+`capslock` JSON `moduleInfo` only reports `path` and `version`, so `replace` directives that keep a module's path and version unchanged (such as `replace example.com/dep => ./local`) were invisible in `Module changes`.
+
+- **Parser choice**: `internal/gomod` uses `golang.org/x/mod/modfile` (`modfile.Parse`) instead of a custom `replace`-only parser. Verification with `golang.org/x/mod@v0.43.0` confirmed it brings zero transitive dependencies into `go.mod` and `go.sum`, while handling single-line and block `replace` directives, comments, quoted strings, and strict syntax validation using Go's canonical module-file parser.
+- **Paired optional CLI flags and additive schemas**: `--base-go-mod` and `--head-go-mod` are optional, but providing only one exits with code `2` so partial diffs never silently look empty. `action.yml` passes both flags automatically when `go.mod` exists in both target directories without adding new action inputs. `Module changes` renders `replace` diffs even when `ModuleDiffs` is empty, and `evidence.go` adds a top-level `module_replaces` array so existing `modules[].change` enum consumers (`added`, `removed`, `updated`) remain unbroken.
+
+### 11. Merge-ref worktree diffing, SHA pinning, and Go toolchain pairing (`#3`, `#4`, `#5`)
+
+- **Merge commit vs `HEAD^1`**: Checking out `pull_request.base.sha` vs `pull_request.head.sha` mixes unrelated base-branch commits into long-lived PR diffs. Workflows check out the default PR merge ref (`refs/pull/<number>/merge`) with `fetch-depth: 2` as `head` and create `base` via `git worktree add --detach ../base HEAD^1` (`pull_request_target` requires specifying the merge ref explicitly, and merge conflicts prevent checkout until resolved).
+- **SHA pinning**: `action.yml` and the combined-comment README example pin `marocchino/sticky-pull-request-comment` to commit SHA `5770ad5eb8f42dd2c4f34da00c94c5381e49af88` (`v3.0.5`) so `pull-requests: write` tokens cannot run an unpinned moving tag; `.github/dependabot.yml` keeps GitHub Actions pins updated weekly.
+- **Toolchain requirement**: `capslock` must be compiled with a Go toolchain at least as new as the target module's `go` directive, so CI workflows set up Go from `head/go.mod` before running `go install` for `capslock`.
