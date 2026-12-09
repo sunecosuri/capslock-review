@@ -677,11 +677,14 @@ func TestTypeArgOnlyPathsAreSeparatedFromNewPaths(t *testing.T) {
 		}
 	})
 
-	t.Run("a new type from another package in type arguments stays visible", func(t *testing.T) {
+	t.Run("a new type from another package in type arguments stays in NewPaths", func(t *testing.T) {
 		report := review.Analyze(snapshot(sortPath("io/fs.DirEntry")), snapshot(sortPath("example.com/evil.Entry")), config.Default())
 
-		if len(report.TypeArgOnlyPaths) != 1 {
-			t.Fatalf("TypeArgOnlyPaths = %+v, want the path to remain visible", report.TypeArgOnlyPaths)
+		if len(report.TypeArgOnlyPaths) != 0 {
+			t.Fatalf("TypeArgOnlyPaths = %+v, want none for cross-package non-stdlib type", report.TypeArgOnlyPaths)
+		}
+		if len(report.NewPaths) != 1 || len(report.NewPaths[0].CallPaths) != 1 {
+			t.Fatalf("NewPaths = %+v, want one grant with one path", report.NewPaths)
 		}
 		if md := review.RenderMarkdown(report); !strings.Contains(md, "example.com/evil.Entry") {
 			t.Errorf("markdown must show the type argument that changed:\n%s", md)

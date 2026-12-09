@@ -213,4 +213,29 @@ func TestCallPathSignatureIgnoringTypeArgs(t *testing.T) {
 	if capslock.CallPathSignatureIgnoringTypeArgs(other) == capslock.CallPathSignatureIgnoringTypeArgs(target) {
 		t.Fatal("different call paths must keep different signatures")
 	}
+
+	withLiteralBrackets := capslock.CallPath{
+		Steps: []capslock.CallStep{
+			{Name: `example.com/app.Run[struct{ Tag string "a]b"; Raw string ` + "`c]d`" + `; Arr [']']byte /* ] */ }]`, Package: "example.com/app"},
+		},
+	}
+	plain := capslock.CallPath{
+		Steps: []capslock.CallStep{
+			{Name: "example.com/app.Run[int]", Package: "example.com/app"},
+		},
+	}
+	if capslock.CallPathSignatureIgnoringTypeArgs(withLiteralBrackets) != capslock.CallPathSignatureIgnoringTypeArgs(plain) {
+		t.Fatalf("lexical bracket stripping failed:\n%q\n%q",
+			capslock.CallPathSignatureIgnoringTypeArgs(withLiteralBrackets),
+			capslock.CallPathSignatureIgnoringTypeArgs(plain))
+	}
+
+	malformed := capslock.CallPath{
+		Steps: []capslock.CallStep{
+			{Name: "example.com/app.Run[int", Package: "example.com/app"},
+		},
+	}
+	if capslock.CallPathSignatureIgnoringTypeArgs(malformed) == capslock.CallPathSignatureIgnoringTypeArgs(plain) {
+		t.Fatal("malformed unclosed bracket must fail closed and not match stripped signature")
+	}
 }
