@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
   pull-requests: write
 
 jobs:
@@ -57,4 +58,5 @@ jobs:
           base-path: base
           head-path: head
           working-directory: .
+          label-on-new-capabilities: "capslock-review"
           # config: .capslock-review.yaml

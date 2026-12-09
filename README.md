@@ -37,12 +37,25 @@ capslock-review --base base.json --head head.json
 | `--head` | Yes | `""` | Path to the head `capslock -output=json` file. |
 | `--config` | No | `.capslock-review.yaml` | Path to the policy file. If omitted and `.capslock-review.yaml` is absent in the working directory, built-in defaults apply. If passed explicitly and missing, the command exits with code `1`. |
 | `--output` | No | stdout | File path where the Markdown report is written. |
+| `--verdict-output` | No | `""` | File path where a single-line JSON verdict summary is written. Can be combined with `--output` or stdout. |
 
 Exit codes:
 
 - `0`: Report generated (both safe and new-capability verdicts exit `0`).
-- `1`: Failed to read or parse config, input JSON, or output file.
+- `1`: Failed to read or parse config, input JSON, or write `--output` or `--verdict-output`.
 - `2`: Invalid flags, unexpected positional arguments, or missing `--base` or `--head`.
+
+When `--verdict-output` is set, `capslock-review` writes a JSON object with this schema:
+
+```json
+{"verdict":"new_capabilities","added":3,"removed":0,"ignored":0,"high":2,"medium":1,"low":0}
+```
+
+- `verdict`: `"new_capabilities"` when one or more non-ignored capabilities are added, or `"no_new_capabilities"` otherwise.
+- `added`: Count of non-ignored added capability grants.
+- `removed`: Count of non-ignored removed capability grants.
+- `ignored`: Total count of added and removed capability grants ignored by configuration.
+- `high`, `medium`, `low`: Counts of non-ignored added grants by severity.
 
 ## Configure `.capslock-review.yaml`
 
@@ -92,7 +105,7 @@ capabilities:
 `action.yml` and `.github/workflows/capslock-review.yml` split responsibilities cleanly:
 
 - **Caller workflow (`.github/workflows/capslock-review.yml`)** owns triggers (`pull_request` on `**/go.mod` and `**/go.sum`), bot filtering (`dependabot[bot]` and `renovate[bot]`), `GITHUB_TOKEN` permissions, checking out the `base` and `head` commits, setting up Go, and installing `capslock`. Keeping `actions/checkout` in the workflow lets repositories configure custom fetch depths, private submodules, or sparse checkouts.
-- **Composite Action (`action.yml`)** checks out nothing itself. It validates the target directories, builds `capslock-review` from the action checkout when not already on `PATH`, runs `capslock` in both the base and head directories, runs `capslock-review`, and posts or updates the pull request comment with `marocchino/sticky-pull-request-comment@v3`.
+- **Composite Action (`action.yml`)** checks out nothing itself. It validates the target directories, builds `capslock-review` from the action checkout when not already on `PATH`, runs `capslock` in both the base and head directories, runs `capslock-review`, posts or updates the pull request comment with `marocchino/sticky-pull-request-comment@v3`, and optionally adds or removes a pull request label with `gh`.
 
 ### Workflow example
 
@@ -110,6 +123,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
   pull-requests: write
 
 jobs:
@@ -145,9 +159,22 @@ jobs:
           base-path: base
           head-path: head
           working-directory: .
+          label-on-new-capabilities: "capslock-review"
 ```
 
-GitHub treats `dependabot[bot]` `pull_request` events as untrusted and downgrades `GITHUB_TOKEN` to read-only even when `pull-requests: write` is set. For Renovate pull requests pushed to branches in the same repository, `pull-requests: write` works directly. For Dependabot pull requests, either upload the generated `report-path` artifact from `pull_request` and post the sticky comment from a `workflow_run` workflow, or review your repository's `pull_request_target` security policy before enabling write tokens.
+### Pull request labeling and permissions
+
+Set `label-on-new-capabilities` to a label name to make the label track the current verdict on `pull_request` and `pull_request_target` events:
+
+- When `verdict` is `new_capabilities`, `action.yml` adds the label to the pull request and runs `gh label create` first if the label does not exist in the repository yet.
+- When `verdict` is `no_new_capabilities`, `action.yml` removes the label if it is currently on the pull request. Re-running on `synchronize` removes stale labels when new capabilities are resolved.
+- When `label-on-new-capabilities` is empty (the default), the labeling step is skipped and existing behavior does not change.
+
+Label operations require `pull-requests: write` to add or remove labels on a pull request, and `issues: write` if the label does not exist in the repository yet and must be created with `gh label create`.
+
+If `gh` fails to inspect, create, or update the label, the action fails the workflow job. This matches the sticky comment step (`marocchino/sticky-pull-request-comment@v3`) and prevents a silent permission error from leaving a pull request with new capabilities unlabeled.
+
+GitHub treats `dependabot[bot]` `pull_request` events as untrusted and downgrades `GITHUB_TOKEN` to read-only even when `pull-requests: write` and `issues: write` are set. For Dependabot pull requests, neither sticky comments nor PR label edits can run directly inside `pull_request`. For Renovate pull requests pushed to branches in the same repository, `pull-requests: write` and `issues: write` work directly. For Dependabot pull requests, either read `outputs.verdict` and upload `outputs.report-path` from `pull_request` to apply comments and labels in a `workflow_run` workflow, or review your repository's `pull_request_target` security policy before enabling write tokens.
 
 ### Monorepo usage
 
@@ -176,11 +203,13 @@ When `config` is omitted, `action.yml` checks `<head-path>/<working-directory>/.
 | `config` | No | `""` | Path to `.capslock-review.yaml` (absolute, or relative to `head-path` or working directory). |
 | `packages` | No | `./...` | Package pattern passed to `capslock -packages`. |
 | `comment-header` | No | `capslock-review` | Sticky comment identifier passed to `marocchino/sticky-pull-request-comment`. |
-| `github-token` | No | `${{ github.token }}` | Token passed to `marocchino/sticky-pull-request-comment`. |
+| `label-on-new-capabilities` | No | `""` | Pull request label added when `verdict` is `new_capabilities` and removed when `verdict` is `no_new_capabilities`. Leave empty to disable labeling. |
+| `github-token` | No | `${{ github.token }}` | Token passed to `marocchino/sticky-pull-request-comment` and `gh` for PR label updates. |
 
 | Output | Description |
 | :--- | :--- |
 | `report-path` | Path to the generated Markdown report file. |
+| `verdict` | Analysis verdict (`new_capabilities` or `no_new_capabilities`). |
 
 ## PR comment preview
 

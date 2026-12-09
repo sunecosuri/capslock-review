@@ -18,7 +18,8 @@ capslock-review/
 │   └── review/
 │       ├── analyze.go       # Package x capability diffing and risk scoring
 │       ├── markdown.go      # Markdown rendering and safe comment truncation
-│       └── types.go         # Report, Diff, Severity, and Verdict domain types
+│       ├── types.go         # Report, Diff, Severity, and Verdict domain types
+│       └── verdict.go       # Machine-readable verdict JSON encoding
 ├── testdata/
 │   ├── base.json            # Real capslock v0.3.4 output (FILES, NETWORK, UNANALYZED)
 │   ├── head.json            # Real output adding EXEC, MODIFY_SYSTEM_STATE/ENV, UNSAFE_POINTER
@@ -101,7 +102,7 @@ Severity resolution checks an exact normalized capability name first (such as `M
 
 ## Processing flow
 
-1. **CLI boundary (`cmd/capslock-review`)**: Parse `--base`, `--head`, `--config`, and `--output`. Require `--base` and `--head` file paths.
+1. **CLI boundary (`cmd/capslock-review`)**: Parse `--base`, `--head`, `--config`, `--output`, and `--verdict-output`. Require `--base` and `--head` file paths.
 2. **Load configuration (`internal/config`)**: Decode YAML with `gopkg.in/yaml.v3` using strict field checking (`KnownFields(true)`). Validate `version`, `default_severity`, and every override value, and normalize capability keys.
 3. **Parse snapshots (`internal/capslock`)**: Read `--base` and `--head` JSON files into `Snapshot` values. Normalize `capabilityName` (falling back to `strings.TrimPrefix(capability, "CAPABILITY_")`), aggregate function-level entries by `(packageDir, capability)`, and extract `ViaPackages` and `Modules`.
 4. **Analyze diff and risk (`internal/review`)**:
@@ -115,7 +116,7 @@ Severity resolution checks an exact normalized capability name first (such as `M
    - Render the added and removed capability tables.
    - Render call paths inside collapsible `<details>` blocks.
    - Enforce a character budget of `64,000` runes (safe margin under GitHub's `65,536`-character PR comment limit) using structural section assembly so table rows, UTF-8 runes, and `<details>` tags are never cut mid-construct. Append an explicit truncation notice when content is omitted.
-6. **Emit output (`cmd/capslock-review`)**: Write the Markdown report to `--output` if set, or to stdout.
+6. **Emit output (`cmd/capslock-review`)**: Write the Markdown report to `--output` if set, or to stdout. If `--verdict-output` is set, write the JSON verdict summary (`{"verdict": ..., "added": ..., "removed": ..., "ignored": ..., "high": ..., "medium": ..., "low": ...}`) to that path.
 
 ## Design decisions
 
@@ -144,3 +145,7 @@ Real `capslock` runs on ordinary standard library code emit `CAPABILITY_UNANALYZ
 ### 5. Structural truncation instead of byte slicing
 
 Slicing a rendered Markdown string at 65,536 characters can split a multi-byte UTF-8 character, cut a Markdown table row in half, or leave an unclosed `<details>` tag that breaks GitHub comment rendering. Assembling the report in priority order (`Summary` -> `Added/Removed tables` -> `<details>` blocks) within a `64,000`-rune budget guarantees valid Markdown on every truncated output.
+
+### 6. Emit `--verdict-output` JSON and keep GitHub label calls in `action.yml`
+
+Adding a GitHub API client to the Go CLI would introduce authentication, retry, and REST/GraphQL client dependencies into a binary designed to read local files only. Instead, `--verdict-output` writes a small JSON summary (`verdict`, `added`, `removed`, `ignored`, `high`, `medium`, `low`) while keeping exit code `0` on successful report generation. `action.yml` reads `verdict` with standard POSIX tools (`tr` and `sed`) without assuming `jq`, exposes it as a step/action output, and syncs the optional `label-on-new-capabilities` label with `gh`. Label errors fail the job by default, matching the sticky comment step so permission misconfigurations cannot silently skip labeling.
