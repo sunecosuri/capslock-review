@@ -185,7 +185,7 @@ func TestParseBytesRejectsInvalidInput(t *testing.T) {
 	}
 }
 
-func TestCallPathSignatureIgnoresTypeArgumentSpelling(t *testing.T) {
+func TestCallPathSignatureIgnoringTypeArgs(t *testing.T) {
 	alias := capslock.CallPath{
 		DepPath: "example.com/app.Load io/fs.ReadDir slices.SortFunc[[]os.DirEntry, os.DirEntry] (*os.rootFS).ReadDir$1",
 		Steps: []capslock.CallStep{
@@ -200,13 +200,17 @@ func TestCallPathSignatureIgnoresTypeArgumentSpelling(t *testing.T) {
 			{Name: "slices.SortFunc[[]io/fs.DirEntry, io/fs.DirEntry]", Package: "slices"},
 		},
 	}
-	if capslock.CallPathSignature(alias) != capslock.CallPathSignature(target) {
-		t.Fatalf("signatures differ:\n%q\n%q", capslock.CallPathSignature(alias), capslock.CallPathSignature(target))
+	if capslock.CallPathSignature(alias) == capslock.CallPathSignature(target) {
+		t.Fatal("CallPathSignature must keep type argument spelling")
+	}
+	if capslock.CallPathSignatureIgnoringTypeArgs(alias) != capslock.CallPathSignatureIgnoringTypeArgs(target) {
+		t.Fatalf("signatures ignoring type args differ:\n%q\n%q",
+			capslock.CallPathSignatureIgnoringTypeArgs(alias), capslock.CallPathSignatureIgnoringTypeArgs(target))
 	}
 
 	other := target
 	other.DepPath = "example.com/app.Load os/exec.Command"
-	if capslock.CallPathSignature(other) == capslock.CallPathSignature(target) {
+	if capslock.CallPathSignatureIgnoringTypeArgs(other) == capslock.CallPathSignatureIgnoringTypeArgs(target) {
 		t.Fatal("different call paths must keep different signatures")
 	}
 }

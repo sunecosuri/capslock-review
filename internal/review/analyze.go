@@ -21,8 +21,11 @@ func Analyze(base, head capslock.Snapshot, resolver SeverityResolver) Report {
 	for key, grant := range head.Grants {
 		if baseGrant, exists := base.Grants[key]; exists {
 			newVia := diffStrings(grant.ViaPackages, baseGrant.ViaPackages)
-			newPaths := diffCallPaths(grant.CallPaths, baseGrant.CallPaths)
-			if len(newVia) == 0 && len(newPaths) == 0 {
+			newPaths, typeArgOnly := splitTypeArgOnlyPaths(
+				diffCallPaths(grant.CallPaths, baseGrant.CallPaths),
+				baseGrant.CallPaths,
+			)
+			if len(newVia) == 0 && len(newPaths) == 0 && len(typeArgOnly) == 0 {
 				continue
 			}
 			sev := resolveSeverity(resolver, key.Capability)
@@ -30,12 +33,21 @@ func Analyze(base, head capslock.Snapshot, resolver SeverityResolver) Report {
 				report.IgnoredNewPaths++
 				continue
 			}
-			change := newCapabilityChange(key, grant, sev, base.Modules, head.Modules)
-			change.BecameDirect = !baseGrant.Direct && grant.Direct
-			change.ViaPackages = newVia
-			change.NewFunctions = diffStrings(grant.Functions, baseGrant.Functions)
-			change.CallPaths = cloneCallPaths(newPaths)
-			report.NewPaths = append(report.NewPaths, change)
+			if len(newVia) > 0 || len(newPaths) > 0 {
+				change := newCapabilityChange(key, grant, sev, base.Modules, head.Modules)
+				change.BecameDirect = !baseGrant.Direct && grant.Direct
+				change.ViaPackages = newVia
+				change.NewFunctions = diffStrings(grant.Functions, baseGrant.Functions)
+				change.CallPaths = cloneCallPaths(newPaths)
+				report.NewPaths = append(report.NewPaths, change)
+			}
+			if len(typeArgOnly) > 0 {
+				change := newCapabilityChange(key, grant, sev, base.Modules, head.Modules)
+				change.ViaPackages = nil
+				change.NewFunctions = diffStrings(grant.Functions, baseGrant.Functions)
+				change.CallPaths = cloneCallPaths(typeArgOnly)
+				report.TypeArgOnlyPaths = append(report.TypeArgOnlyPaths, change)
+			}
 			continue
 		}
 		sev := resolveSeverity(resolver, key.Capability)
@@ -69,6 +81,7 @@ func Analyze(base, head capslock.Snapshot, resolver SeverityResolver) Report {
 
 	sortChanges(report.Added)
 	sortChanges(report.NewPaths)
+	sortChanges(report.TypeArgOnlyPaths)
 	sortChanges(report.Removed)
 	report.ModuleDiffs = diffModules(base.Modules, head.Modules)
 
@@ -173,6 +186,26 @@ func diffCallPaths(headPaths, basePaths []capslock.CallPath) []capslock.CallPath
 		out = append(out, cp)
 	}
 	return out
+}
+
+// splitTypeArgOnlyPaths separates newPaths into paths that are genuinely new and paths that
+// match a base path once generic type argument lists are removed.
+func splitTypeArgOnlyPaths(newPaths, basePaths []capslock.CallPath) (genuine, typeArgOnly []capslock.CallPath) {
+	if len(newPaths) == 0 {
+		return nil, nil
+	}
+	baseShapes := make(map[string]struct{}, len(basePaths))
+	for _, cp := range basePaths {
+		baseShapes[capslock.CallPathSignatureIgnoringTypeArgs(cp)] = struct{}{}
+	}
+	for _, cp := range newPaths {
+		if _, ok := baseShapes[capslock.CallPathSignatureIgnoringTypeArgs(cp)]; ok {
+			typeArgOnly = append(typeArgOnly, cp)
+			continue
+		}
+		genuine = append(genuine, cp)
+	}
+	return genuine, typeArgOnly
 }
 
 func diffStrings(headItems, baseItems []string) []string {

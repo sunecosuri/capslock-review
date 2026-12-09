@@ -78,14 +78,16 @@ func renderMarkdownWithLimit(report Report, maxRunes int) string {
 	moduleHeader, moduleLines := renderModuleSection(report.ModuleDiffs, report.ModuleReplaces)
 	addedHeader, addedRows := renderCapabilityTable("Added capabilities", "Via", report.Added)
 	newPathsHeader, newPathsRows := renderCapabilityTable("New paths to existing capabilities", "New via", report.NewPaths)
+	typeArgHeader, typeArgRows := renderCapabilityTable(typeArgOnlyTitle, "Via", report.TypeArgOnlyPaths)
 	removedHeader, removedRows := renderCapabilityTable("Removed capabilities", "Via", report.Removed)
-	detailsHeader, detailBlocks := renderDetailsBlocks(report.Added, report.NewPaths)
+	detailsHeader, detailBlocks := renderDetailsBlocks(report.Added, report.NewPaths, report.TypeArgOnlyPaths)
 
 	full := joinAll(
 		summaryBlock,
 		moduleHeader, moduleLines,
 		addedHeader, addedRows,
 		newPathsHeader, newPathsRows,
+		typeArgHeader, typeArgRows,
 		removedHeader, removedRows,
 		detailsHeader, detailBlocks,
 	)
@@ -120,6 +122,7 @@ func renderMarkdownWithLimit(report Report, maxRunes int) string {
 	appendListSection(&b, &used, budget, moduleHeader, moduleLines, "\n")
 	appendTableSection(&b, &used, budget, addedHeader, addedRows)
 	appendTableSection(&b, &used, budget, newPathsHeader, newPathsRows)
+	appendTableSection(&b, &used, budget, typeArgHeader, typeArgRows)
 	appendTableSection(&b, &used, budget, removedHeader, removedRows)
 	appendDetailsSection(&b, &used, budget, detailsHeader, detailBlocks)
 
@@ -132,6 +135,7 @@ func joinAll(
 	modHeader string, modLines []string,
 	addedHeader string, addedRows []string,
 	newPathsHeader string, newPathsRows []string,
+	typeArgHeader string, typeArgRows []string,
 	removedHeader string, removedRows []string,
 	detailsHeader string, detailBlocks []detailBlock,
 ) string {
@@ -154,6 +158,13 @@ func joinAll(
 	if len(newPathsRows) > 0 {
 		b.WriteString(newPathsHeader)
 		for _, row := range newPathsRows {
+			b.WriteString(row)
+		}
+		b.WriteByte('\n')
+	}
+	if len(typeArgRows) > 0 {
+		b.WriteString(typeArgHeader)
+		for _, row := range typeArgRows {
 			b.WriteString(row)
 		}
 		b.WriteByte('\n')
@@ -285,6 +296,10 @@ func renderSummary(report Report) string {
 		b.WriteString(".\n")
 	}
 
+	if len(report.TypeArgOnlyPaths) > 0 {
+		fmt.Fprintf(&b, "\n**%d** existing capability grant(s) have path(s) that differ from base only in generic type argument spelling (for example a type alias such as `os.DirEntry` versus `io/fs.DirEntry`). They are listed separately and not counted as new paths.\n", len(report.TypeArgOnlyPaths))
+	}
+
 	if report.IgnoredAdded > 0 || report.IgnoredRemoved > 0 || report.IgnoredNewPaths > 0 {
 		if report.IgnoredNewPaths > 0 {
 			fmt.Fprintf(&b, "\nIgnored by configuration: %d added, %d removed, %d new path(s).\n", report.IgnoredAdded, report.IgnoredRemoved, report.IgnoredNewPaths)
@@ -337,6 +352,8 @@ func formatReplaceSpec(path, version string) string {
 	}
 	return path + " " + version
 }
+
+const typeArgOnlyTitle = "Paths differing only in type argument spelling"
 
 func renderCapabilityTable(title, viaHeader string, changes []CapabilityChange) (string, []string) {
 	if len(changes) == 0 {
@@ -461,24 +478,25 @@ func (d detailBlock) fitWithin(budget int) (string, bool) {
 	return b.String(), true
 }
 
-func renderDetailsBlocks(added, newPaths []CapabilityChange) (string, []detailBlock) {
+func renderDetailsBlocks(added, newPaths, typeArgOnly []CapabilityChange) (string, []detailBlock) {
 	var blocks []detailBlock
-	blocks = appendGrantDetailBlocks(blocks, added, false)
-	blocks = appendGrantDetailBlocks(blocks, newPaths, true)
+	blocks = appendGrantDetailBlocks(blocks, added, "")
+	blocks = appendGrantDetailBlocks(blocks, newPaths, "new path")
+	blocks = appendGrantDetailBlocks(blocks, typeArgOnly, "type argument spelling only")
 	if len(blocks) == 0 {
 		return "", nil
 	}
 	return "### Call path details\n\n", blocks
 }
 
-func appendGrantDetailBlocks(blocks []detailBlock, changes []CapabilityChange, isNewPath bool) []detailBlock {
+func appendGrantDetailBlocks(blocks []detailBlock, changes []CapabilityChange, kind string) []detailBlock {
 	for _, ch := range changes {
 		if len(ch.CallPaths) == 0 {
 			continue
 		}
 		tagPrefix := strings.ToUpper(ch.Severity.String())
-		if isNewPath {
-			tagPrefix += ", new path"
+		if kind != "" {
+			tagPrefix += ", " + kind
 		}
 		summary := fmt.Sprintf(
 			"<details>\n<summary><code>%s</code> — <code>%s</code> (%s, %d call path(s))</summary>\n\n",

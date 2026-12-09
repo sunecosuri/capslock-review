@@ -204,23 +204,21 @@ func CallPathSignature(cp CallPath) string {
 	return callPathSignature(cp.DepPath, cp.Steps)
 }
 
-func callPathSignature(depPath string, steps []CallStep) string {
-	var b strings.Builder
-	b.WriteString("dep:")
-	b.WriteString(stripTypeArgs(depPath))
-	for _, s := range steps {
-		b.WriteByte('\x00')
-		b.WriteString(s.Package)
-		b.WriteByte('|')
-		b.WriteString(stripTypeArgs(s.Name))
+// CallPathSignatureIgnoringTypeArgs returns CallPathSignature with generic type argument
+// lists removed from every function name. capslock may spell the same instantiation with a
+// type alias (os.DirEntry) or its target (io/fs.DirEntry) from run to run, so two call paths
+// whose CallPathSignature differs but whose CallPathSignatureIgnoringTypeArgs matches differ
+// only in type argument spelling.
+func CallPathSignatureIgnoringTypeArgs(cp CallPath) string {
+	steps := make([]CallStep, len(cp.Steps))
+	for i, s := range cp.Steps {
+		steps[i] = CallStep{Name: stripTypeArgs(s.Name), Package: s.Package}
 	}
-	return b.String()
+	return callPathSignature(stripTypeArgs(cp.DepPath), steps)
 }
 
-// stripTypeArgs removes generic type argument lists such as "[[]io/fs.DirEntry, io/fs.DirEntry]"
-// from function names. capslock may spell the same instantiation with an alias (os.DirEntry) or
-// its target (io/fs.DirEntry) depending on type-checking order, so the type arguments are not
-// stable enough to be part of a comparison key.
+// stripTypeArgs removes bracketed generic type argument lists, including nested brackets,
+// such as "[[]io/fs.DirEntry, io/fs.DirEntry]" from s.
 func stripTypeArgs(s string) string {
 	if !strings.Contains(s, "[") {
 		return s
@@ -237,6 +235,19 @@ func stripTypeArgs(s string) string {
 		case depth == 0:
 			b.WriteRune(r)
 		}
+	}
+	return b.String()
+}
+
+func callPathSignature(depPath string, steps []CallStep) string {
+	var b strings.Builder
+	b.WriteString("dep:")
+	b.WriteString(depPath)
+	for _, s := range steps {
+		b.WriteByte('\x00')
+		b.WriteString(s.Package)
+		b.WriteByte('|')
+		b.WriteString(s.Name)
 	}
 	return b.String()
 }
