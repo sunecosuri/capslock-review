@@ -1,0 +1,227 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run tests
+        run: go test ./...
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting with gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "The following files are not formatted with gofmt:"
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Check go fix
+        run: go fix -diff ./...
+
+  action-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install actionlint
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@latest
+          gopath="$(go env GOPATH)"
+          echo "${gopath}/bin" >> "$GITHUB_PATH"
+
+      - name: Lint GitHub Actions workflows
+        run: |
+          shellcheck_bin="$(command -v shellcheck)"
+          actionlint -shellcheck "$shellcheck_bin" .github/workflows/*.yml
+
+      - name: Shellcheck action.yml run steps
+        run: |
+          count="$(yq '.runs.steps | length' action.yml)"
+          checked=0
+          for ((i = 0; i < count; i++)); do
+            if [ "$(yq ".runs.steps[$i] | has(\"run\")" action.yml)" = "true" ]; then
+              name="$(yq ".runs.steps[$i].name // \"step-${i}\"" action.yml)"
+              echo "Checking action.yml step: ${name}"
+              # Exclude only pre-existing shellcheck findings in action.yml:
+              # - SC2155: export PATH="$(go env GOPATH)/bin:${PATH}" (line 77)
+              # - SC2129: consecutive printf >> "$GITHUB_OUTPUT" redirects (lines 199-203)
+              yq ".runs.steps[$i].run" action.yml | shellcheck -s bash -e SC2155,SC2129 -
+              checked=$((checked + 1))
+            fi
+          done
+          if [ "$checked" -eq 0 ]; then
+            echo "No run steps found in action.yml"
+            exit 1
+          fi
+
+  action-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up stub capslock and fixture directories
+        run: |
+          stub_bin="${RUNNER_TEMP}/stub-bin"
+          mkdir -p "$stub_bin"
+          cat <<EOF > "${stub_bin}/capslock"
+          #!/usr/bin/env bash
+          set -euo pipefail
+          case "\$(basename "\$PWD")" in
+            stub-base) cat "${GITHUB_WORKSPACE}/testdata/base.json" ;;
+            stub-head-new) cat "${GITHUB_WORKSPACE}/testdata/head.json" ;;
+            stub-head-pure) cat "${GITHUB_WORKSPACE}/testdata/pure.json" ;;
+            *)
+              echo "unexpected stub directory: \$PWD" >&2
+              exit 1
+              ;;
+          esac
+          EOF
+          chmod +x "${stub_bin}/capslock"
+          echo "$stub_bin" >> "$GITHUB_PATH"
+
+          for dir in stub-base stub-head-new stub-head-pure; do
+            mkdir -p "${RUNNER_TEMP}/${dir}"
+            cat <<'EOF' > "${RUNNER_TEMP}/${dir}/go.mod"
+          module example.com/stub
+
+          go 1.27
+          EOF
+          done
+
+      - name: Run action (new capabilities)
+        id: case-new
+        uses: ./
+        with:
+          base-path: ${{ runner.temp }}/stub-base
+          head-path: ${{ runner.temp }}/stub-head-new
+          post-comment: "false"
+
+      - name: Verify new capabilities case
+        env:
+          VERDICT: ${{ steps.case-new.outputs.verdict }}
+          REPORT_PATH: ${{ steps.case-new.outputs.report-path }}
+          EVIDENCE_PATH: ${{ steps.case-new.outputs.evidence-path }}
+        run: |
+          if [ "$VERDICT" != "new_capabilities" ]; then
+            echo "Expected verdict=new_capabilities, got '${VERDICT}'"
+            exit 1
+          fi
+          test -f "$REPORT_PATH"
+          test -f "$EVIDENCE_PATH"
+          jq empty "$EVIDENCE_PATH"
+
+      - name: Run action (no new capabilities)
+        id: case-pure
+        uses: ./
+        with:
+          base-path: ${{ runner.temp }}/stub-base
+          head-path: ${{ runner.temp }}/stub-head-pure
+          post-comment: "false"
+
+      - name: Verify no new capabilities case
+        env:
+          VERDICT: ${{ steps.case-pure.outputs.verdict }}
+          REPORT_PATH: ${{ steps.case-pure.outputs.report-path }}
+          EVIDENCE_PATH: ${{ steps.case-pure.outputs.evidence-path }}
+        run: |
+          if [ "$VERDICT" != "no_new_capabilities" ]; then
+            echo "Expected verdict=no_new_capabilities, got '${VERDICT}'"
+            exit 1
+          fi
+          test -f "$REPORT_PATH"
+          test -f "$EVIDENCE_PATH"
+          jq empty "$EVIDENCE_PATH"
+
+  action-e2e:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout action repository
+        uses: actions/checkout@v4
+
+      - name: Checkout head revision
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          path: head
+
+      - name: Create base worktree
+        working-directory: head
+        run: git worktree add --detach ../base HEAD^1
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: head/go.mod
+
+      - name: Install capslock
+        run: go install github.com/google/capslock/cmd/capslock@v0.3.4
+
+      - name: Run capslock-review
+        id: capslock-review
+        uses: ./
+        with:
+          base-path: base
+          head-path: head
+          post-comment: "false"
+
+      - name: Verify verdict output
+        env:
+          VERDICT: ${{ steps.capslock-review.outputs.verdict }}
+        run: |
+          case "$VERDICT" in
+            new_capabilities|no_new_capabilities)
+              echo "verdict=${VERDICT}"
+              ;;
+            *)
+              echo "Unexpected verdict: '${VERDICT}'"
+              exit 1
+              ;;
+          esac

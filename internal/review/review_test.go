@@ -241,7 +241,7 @@ func TestCase5OversizedReportTruncatesSafely(t *testing.T) {
 	}
 
 	// Generate enough grants and multi-byte UTF-8 call paths to blow past 65,536 chars if untruncated.
-	for i := 0; i < 400; i++ {
+	for i := range 400 {
 		pkgDir := fmt.Sprintf("example.com/megamodule/pkg%03d/日本語パッケージ", i)
 		key := capslock.GrantKey{
 			PackageDir: pkgDir,
@@ -308,7 +308,7 @@ func TestCase5OversizedReportTruncatesSafely(t *testing.T) {
 func TestOversizedSingleDetailBlockTruncatesCleanly(t *testing.T) {
 	base := loadFixture(t, "pure.json")
 	var paths []capslock.CallPath
-	for i := 0; i < 1500; i++ {
+	for i := range 1500 {
 		paths = append(paths, capslock.CallPath{
 			Steps: []capslock.CallStep{
 				{Name: fmt.Sprintf("example.com/app.CallSite%04d", i), Package: "example.com/app"},
@@ -524,7 +524,7 @@ func TestNewPathsToExistingCapabilities(t *testing.T) {
 	t.Run("oversized new paths report stays within MaxCommentRunes with valid details", func(t *testing.T) {
 		base := capslock.Snapshot{Grants: map[capslock.GrantKey]capslock.Grant{}}
 		head := capslock.Snapshot{Grants: map[capslock.GrantKey]capslock.Grant{}}
-		for i := 0; i < 400; i++ {
+		for i := range 400 {
 			pkgDir := fmt.Sprintf("example.com/megamodule/pkg%03d/日本語パッケージ", i)
 			key := capslock.GrantKey{PackageDir: pkgDir, Capability: "EXEC"}
 			base.Grants[key] = capslock.Grant{
