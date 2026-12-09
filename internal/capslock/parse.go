@@ -207,12 +207,36 @@ func CallPathSignature(cp CallPath) string {
 func callPathSignature(depPath string, steps []CallStep) string {
 	var b strings.Builder
 	b.WriteString("dep:")
-	b.WriteString(depPath)
+	b.WriteString(stripTypeArgs(depPath))
 	for _, s := range steps {
 		b.WriteByte('\x00')
 		b.WriteString(s.Package)
 		b.WriteByte('|')
-		b.WriteString(s.Name)
+		b.WriteString(stripTypeArgs(s.Name))
+	}
+	return b.String()
+}
+
+// stripTypeArgs removes generic type argument lists such as "[[]io/fs.DirEntry, io/fs.DirEntry]"
+// from function names. capslock may spell the same instantiation with an alias (os.DirEntry) or
+// its target (io/fs.DirEntry) depending on type-checking order, so the type arguments are not
+// stable enough to be part of a comparison key.
+func stripTypeArgs(s string) string {
+	if !strings.Contains(s, "[") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	depth := 0
+	for _, r := range s {
+		switch {
+		case r == '[':
+			depth++
+		case r == ']' && depth > 0:
+			depth--
+		case depth == 0:
+			b.WriteRune(r)
+		}
 	}
 	return b.String()
 }
