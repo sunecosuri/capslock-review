@@ -117,7 +117,7 @@ func ParseBytes(data []byte) (Snapshot, error) {
 				Package: ws.Package,
 				Site:    site,
 			})
-			if ws.Package != "" && ws.Package != pkgDir && !isStdlibPackage(ws.Package) {
+			if ws.Package != "" && ws.Package != pkgDir && !IsStdlibPackage(ws.Package) {
 				viaSet[ws.Package] = struct{}{}
 			}
 		}
@@ -193,7 +193,12 @@ func normalizeWireCapability(entry wireCapabilityInfo) CapabilityName {
 	return NormalizeCapabilityName(entry.Capability)
 }
 
-func isStdlibPackage(pkg string) bool {
+// IsStdlibPackage reports whether pkg is a Go standard library import path
+// (non-empty and its first path element contains no dot).
+func IsStdlibPackage(pkg string) bool {
+	if pkg == "" {
+		return false
+	}
 	first, _, _ := strings.Cut(pkg, "/")
 	return !strings.Contains(first, ".")
 }
@@ -202,6 +207,157 @@ func isStdlibPackage(pkg string) bool {
 // package and function name while ignoring source file line and column numbers.
 func CallPathSignature(cp CallPath) string {
 	return callPathSignature(cp.DepPath, cp.Steps)
+}
+
+// CallPathSignatureIgnoringTypeArgs returns CallPathSignature with generic type argument
+// lists removed from every function name. If a string contains malformed brackets, quotes,
+// or comments, it is left unmodified (fail-closed).
+func CallPathSignatureIgnoringTypeArgs(cp CallPath) string {
+	steps := make([]CallStep, len(cp.Steps))
+	for i, s := range cp.Steps {
+		stripped, ok := stripTypeArgsStrict(s.Name)
+		if !ok {
+			stripped = s.Name
+		}
+		steps[i] = CallStep{Name: stripped, Package: s.Package}
+	}
+	depPath, ok := stripTypeArgsStrict(cp.DepPath)
+	if !ok {
+		depPath = cp.DepPath
+	}
+	return callPathSignature(depPath, steps)
+}
+
+// stripTypeArgsStrict removes top-level bracketed generic type argument lists using lexical
+// scanning that respects nested brackets, Go string/raw-string/rune literals, and comments.
+// Returns ("", false) on any unmatched bracket, empty "[]", or unterminated literal/comment.
+func stripTypeArgsStrict(s string) (string, bool) {
+	if !strings.ContainsAny(s, "[]\"`'/") {
+		return s, true
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	i := 0
+	for i < len(s) {
+		switch s[i] {
+		case '[':
+			end, ok := scanBalancedBracket(s, i)
+			if !ok {
+				return "", false
+			}
+			if strings.TrimSpace(s[i+1:end-1]) == "" {
+				return "", false
+			}
+			i = end
+		case ']':
+			return "", false
+		case '"', '`', '\'':
+			end, ok := scanLiteral(s, i)
+			if !ok {
+				return "", false
+			}
+			b.WriteString(s[i:end])
+			i = end
+		case '/':
+			if i+1 < len(s) && (s[i+1] == '/' || s[i+1] == '*') {
+				end, ok := scanComment(s, i)
+				if !ok {
+					return "", false
+				}
+				b.WriteString(s[i:end])
+				i = end
+				continue
+			}
+			b.WriteByte(s[i])
+			i++
+		default:
+			b.WriteByte(s[i])
+			i++
+		}
+	}
+	return b.String(), true
+}
+
+func scanBalancedBracket(s string, start int) (int, bool) {
+	depth := 1
+	i := start + 1
+	for i < len(s) && depth > 0 {
+		switch s[i] {
+		case '[':
+			depth++
+			i++
+		case ']':
+			depth--
+			i++
+		case '"', '`', '\'':
+			end, ok := scanLiteral(s, i)
+			if !ok {
+				return 0, false
+			}
+			i = end
+		case '/':
+			if i+1 < len(s) && (s[i+1] == '/' || s[i+1] == '*') {
+				end, ok := scanComment(s, i)
+				if !ok {
+					return 0, false
+				}
+				i = end
+				continue
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	if depth != 0 {
+		return 0, false
+	}
+	return i, true
+}
+
+func scanLiteral(s string, start int) (int, bool) {
+	quote := s[start]
+	if quote == '`' {
+		end := strings.IndexByte(s[start+1:], '`')
+		if end < 0 {
+			return 0, false
+		}
+		return start + 1 + end + 1, true
+	}
+	i := start + 1
+	for i < len(s) {
+		c := s[i]
+		if c == '\n' {
+			return 0, false
+		}
+		if c == '\\' {
+			if i+1 >= len(s) {
+				return 0, false
+			}
+			i += 2
+			continue
+		}
+		if c == quote {
+			return i + 1, true
+		}
+		i++
+	}
+	return 0, false
+}
+
+func scanComment(s string, start int) (int, bool) {
+	if s[start+1] == '/' {
+		nl := strings.IndexByte(s[start+2:], '\n')
+		if nl < 0 {
+			return len(s), true
+		}
+		return start + 2 + nl + 1, true
+	}
+	end := strings.Index(s[start+2:], "*/")
+	if end < 0 {
+		return 0, false
+	}
+	return start + 2 + end + 2, true
 }
 
 func callPathSignature(depPath string, steps []CallStep) string {

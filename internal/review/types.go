@@ -137,10 +137,16 @@ type ModuleReplaceDiff struct {
 }
 
 // Report holds the complete diff analysis and risk evaluation result.
+//
+// TypeArgOnlyPaths lists head-only call paths on existing grants that pair uniquely with a
+// base-only call path and satisfy all strict type-argument-spelling demotion rules. They are
+// reported separately from NewPaths so that capslock's unstable alias spelling does not inflate
+// new-path counts or labels, while genuinely new or ambiguous paths fail closed into NewPaths.
 type Report struct {
 	Verdict          Verdict
 	Added            []CapabilityChange
 	NewPaths         []CapabilityChange
+	TypeArgOnlyPaths []CapabilityChange
 	Removed          []CapabilityChange
 	IgnoredAdded     int
 	IgnoredNewPaths  int
