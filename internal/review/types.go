@@ -1,0 +1,115 @@
+package review
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/sunecosuri/capslock-review/internal/capslock"
+)
+
+// Severity ranks the risk level assigned to a capability.
+type Severity uint8
+
+const (
+	SeverityIgnore Severity = iota
+	SeverityLow
+	SeverityMedium
+	SeverityHigh
+)
+
+// String returns the canonical lowercase severity name.
+func (s Severity) String() string {
+	switch s {
+	case SeverityIgnore:
+		return "ignore"
+	case SeverityLow:
+		return "low"
+	case SeverityMedium:
+		return "medium"
+	case SeverityHigh:
+		return "high"
+	default:
+		return fmt.Sprintf("severity(%d)", uint8(s))
+	}
+}
+
+// ParseSeverity parses a severity string from configuration.
+func ParseSeverity(raw string) (Severity, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "ignore":
+		return SeverityIgnore, nil
+	case "low":
+		return SeverityLow, nil
+	case "medium":
+		return SeverityMedium, nil
+	case "high":
+		return SeverityHigh, nil
+	default:
+		return SeverityIgnore, fmt.Errorf("invalid severity %q (allowed: high, medium, low, ignore)", raw)
+	}
+}
+
+// SeverityResolver returns the effective severity for a normalized capability.
+type SeverityResolver interface {
+	SeverityFor(cap capslock.CapabilityName) Severity
+}
+
+// Verdict summarizes whether new non-ignored capabilities were introduced.
+type Verdict uint8
+
+const (
+	VerdictSafe Verdict = iota
+	VerdictReviewRequired
+)
+
+// String returns a human-readable identifier for the verdict.
+func (v Verdict) String() string {
+	switch v {
+	case VerdictSafe:
+		return "safe"
+	case VerdictReviewRequired:
+		return "review_required"
+	default:
+		return fmt.Sprintf("verdict(%d)", uint8(v))
+	}
+}
+
+// CapabilityChange describes one added or removed (package, capability) grant.
+type CapabilityChange struct {
+	PackageDir  string
+	PackageName string
+	Capability  capslock.CapabilityName
+	Severity    Severity
+	Direct      bool
+	Transitive  bool
+	ViaPackages []string
+	CallPaths   []capslock.CallPath
+}
+
+// ModuleDiffKind identifies how a Go module changed between base and head.
+type ModuleDiffKind string
+
+const (
+	ModuleAdded   ModuleDiffKind = "added"
+	ModuleRemoved ModuleDiffKind = "removed"
+	ModuleUpdated ModuleDiffKind = "updated"
+)
+
+// ModuleDiff records a version or presence change for an external module.
+type ModuleDiff struct {
+	Path        string
+	Kind        ModuleDiffKind
+	BaseVersion string
+	HeadVersion string
+}
+
+// Report holds the complete diff analysis and risk evaluation result.
+type Report struct {
+	Verdict          Verdict
+	Added            []CapabilityChange
+	Removed          []CapabilityChange
+	IgnoredAdded     int
+	IgnoredRemoved   int
+	ModuleDiffs      []ModuleDiff
+	CountsBySeverity map[Severity]int
+}
