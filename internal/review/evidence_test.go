@@ -423,6 +423,64 @@ func TestRenderMarkdownWithEvidenceSmallAndDegradation(t *testing.T) {
 			t.Fatal("expected either fenced JSON or omission note in Evidence block")
 		}
 	})
+
+	t.Run("evidence pack includes new_paths and counts.new_paths", func(t *testing.T) {
+		base := capslock.Snapshot{
+			Modules: map[string]string{"example.com/extdep": "v1.0.0"},
+			Grants: map[capslock.GrantKey]capslock.Grant{
+				{PackageDir: "example.com/cmd/app", Capability: "EXEC"}: {
+					PackageName: "main",
+					Transitive:  true,
+					ViaPackages: []string{"example.com/depA"},
+					Functions:   []string{"example.com/cmd/app.main"},
+					CallPaths: []capslock.CallPath{{
+						DepPath: "example.com/cmd/app.main example.com/depA.Run os/exec.Command",
+						Steps:   []capslock.CallStep{{Name: "example.com/cmd/app.main", Package: "example.com/cmd/app"}},
+					}},
+				},
+			},
+		}
+		head := capslock.Snapshot{
+			Modules: map[string]string{"example.com/extdep": "v1.1.0"},
+			Grants: map[capslock.GrantKey]capslock.Grant{
+				{PackageDir: "example.com/cmd/app", Capability: "EXEC"}: {
+					PackageName: "main",
+					Direct:      true,
+					Transitive:  true,
+					ViaPackages: []string{"example.com/depA", "example.com/extdep"},
+					Functions:   []string{"example.com/cmd/app.main", "example.com/cmd/app.run"},
+					CallPaths: []capslock.CallPath{
+						base.Grants[capslock.GrantKey{PackageDir: "example.com/cmd/app", Capability: "EXEC"}].CallPaths[0],
+						{
+							DepPath: "example.com/cmd/app.run example.com/extdep.Exec os/exec.Command",
+							Steps:   []capslock.CallStep{{Name: "example.com/cmd/app.run", Package: "example.com/cmd/app"}},
+						},
+					},
+				},
+			},
+		}
+
+		report := review.Analyze(base, head, config.Default())
+		raw, err := review.RenderEvidenceJSON(report)
+		if err != nil {
+			t.Fatalf("RenderEvidenceJSON error: %v", err)
+		}
+		var pack review.EvidencePack
+		if err := json.Unmarshal(raw, &pack); err != nil {
+			t.Fatalf("Unmarshal error: %v", err)
+		}
+		if pack.Verdict != "no_new_capabilities" || pack.Counts.NewPaths != 1 || pack.Counts.High != 0 {
+			t.Fatalf("unexpected verdict/counts: verdict=%q counts=%+v", pack.Verdict, pack.Counts)
+		}
+		if len(pack.NewPaths) != 1 {
+			t.Fatalf("new_paths len = %d, want 1", len(pack.NewPaths))
+		}
+		np := pack.NewPaths[0]
+		if !np.BecameDirect || !slices.Equal(np.NewViaPackages, []string{"example.com/extdep"}) ||
+			!slices.Equal(np.NewFunctions, []string{"example.com/cmd/app.run"}) || np.CallPathCount != 1 {
+			t.Errorf("unexpected evidence new_paths[0]: %+v", np)
+		}
+	})
 }
 
 func buildLargePathReport(grantCount, pathsPerGrant int) review.Report {

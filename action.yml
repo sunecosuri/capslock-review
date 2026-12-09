@@ -34,6 +34,10 @@ inputs:
     description: Pull request label added when new capabilities are detected and removed when none remain. Leave empty to disable labeling.
     required: false
     default: ""
+  label-on-new-paths:
+    description: Pull request label added when new paths to existing capabilities are detected (new_paths > 0) and removed when none remain. Leave empty to disable labeling.
+    required: false
+    default: ""
   github-token:
     description: GitHub token used to post or update the pull request comment and manage PR labels.
     required: false
@@ -49,6 +53,9 @@ outputs:
   verdict:
     description: Analysis verdict ("new_capabilities" or "no_new_capabilities").
     value: ${{ steps.generate-report.outputs.verdict }}
+  new-paths:
+    description: Count of non-ignored new paths to existing capability grants.
+    value: ${{ steps.generate-report.outputs.new-paths }}
 
 runs:
   using: composite
@@ -170,6 +177,14 @@ runs:
             ;;
         esac
 
+        new_paths="$(tr -d '\r\n' < "$verdict_json" | sed -n 's/.*"new_paths"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')"
+        case "$new_paths" in
+          ''|*[!0-9]*)
+            echo "::error::Failed to parse new_paths from ${verdict_json}: got '${new_paths}'"
+            exit 1
+            ;;
+        esac
+
         comment_path="$report_md"
         if [ "$INPUT_POST_COMMENT" != "false" ]; then
           comment_path="$comment_md"
@@ -179,6 +194,7 @@ runs:
         printf 'evidence-path=%s\n' "$evidence_json" >> "$GITHUB_OUTPUT"
         printf 'comment-path=%s\n' "$comment_path" >> "$GITHUB_OUTPUT"
         printf 'verdict=%s\n' "$verdict" >> "$GITHUB_OUTPUT"
+        printf 'new-paths=%s\n' "$new_paths" >> "$GITHUB_OUTPUT"
 
     - name: Post or update PR comment
       if: >-
@@ -192,15 +208,17 @@ runs:
 
     - name: Sync PR label
       if: >-
-        inputs.label-on-new-capabilities != '' &&
+        (inputs.label-on-new-capabilities != '' || inputs.label-on-new-paths != '') &&
         (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         REPO: ${{ github.repository }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
-        LABEL_NAME: ${{ inputs.label-on-new-capabilities }}
+        LABEL_ON_NEW_CAPABILITIES: ${{ inputs.label-on-new-capabilities }}
+        LABEL_ON_NEW_PATHS: ${{ inputs.label-on-new-paths }}
         VERDICT: ${{ steps.generate-report.outputs.verdict }}
+        NEW_PATHS: ${{ steps.generate-report.outputs.new-paths }}
       run: |
         set -euo pipefail
 
@@ -216,21 +234,52 @@ runs:
 
         current_labels="$(gh pr view "$PR_NUMBER" --repo "$REPO" --json labels --jq '.labels[].name')"
 
-        if [ "$VERDICT" = "new_capabilities" ]; then
-          if printf '%s\n' "$current_labels" | grep -Fxq -- "$LABEL_NAME"; then
-            exit 0
-          fi
-          if ! create_err="$(gh label create "$LABEL_NAME" --repo "$REPO" --description "New Go capabilities detected by capslock-review" --color "d93f0b" 2>&1)"; then
-            if ! printf '%s' "$create_err" | grep -qi "already exists"; then
-              echo "::warning::Could not pre-create label '${LABEL_NAME}': ${create_err}"
+        sync_label() {
+          local label_name="$1"
+          local should_apply="$2"
+          local description="$3"
+          local color="$4"
+
+          if [ "$should_apply" = "true" ]; then
+            if printf '%s\n' "$current_labels" | grep -Fxq -- "$label_name"; then
+              return 0
+            fi
+            if ! create_err="$(gh label create "$label_name" --repo "$REPO" --description "$description" --color "$color" 2>&1)"; then
+              if ! printf '%s' "$create_err" | grep -qi "already exists"; then
+                echo "::warning::Could not pre-create label '${label_name}': ${create_err}"
+              fi
+            fi
+            gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label "$label_name"
+          else
+            if printf '%s\n' "$current_labels" | grep -Fxq -- "$label_name"; then
+              gh pr edit "$PR_NUMBER" --repo "$REPO" --remove-label "$label_name"
             fi
           fi
-          gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label "$LABEL_NAME"
-        elif [ "$VERDICT" = "no_new_capabilities" ]; then
-          if printf '%s\n' "$current_labels" | grep -Fxq -- "$LABEL_NAME"; then
-            gh pr edit "$PR_NUMBER" --repo "$REPO" --remove-label "$LABEL_NAME"
+        }
+
+        if [ -n "$LABEL_ON_NEW_CAPABILITIES" ]; then
+          case "$VERDICT" in
+            new_capabilities) apply_new_caps="true" ;;
+            no_new_capabilities) apply_new_caps="false" ;;
+            *)
+              echo "::error::Unexpected verdict '${VERDICT}'."
+              exit 1
+              ;;
+          esac
+          sync_label "$LABEL_ON_NEW_CAPABILITIES" "$apply_new_caps" "New Go capabilities detected by capslock-review" "d93f0b"
+        fi
+
+        if [ -n "$LABEL_ON_NEW_PATHS" ]; then
+          case "$NEW_PATHS" in
+            ''|*[!0-9]*)
+              echo "::error::Unexpected new_paths '${NEW_PATHS}'."
+              exit 1
+              ;;
+          esac
+          if [ "$NEW_PATHS" -gt 0 ]; then
+            apply_new_paths="true"
+          else
+            apply_new_paths="false"
           fi
-        else
-          echo "::error::Unexpected verdict '${VERDICT}'."
-          exit 1
+          sync_label "$LABEL_ON_NEW_PATHS" "$apply_new_paths" "New call paths to existing Go capabilities detected by capslock-review" "fbca04"
         fi

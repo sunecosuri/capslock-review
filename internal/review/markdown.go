@@ -76,11 +76,19 @@ func joinBodyAndEvidence(body, block string) string {
 func renderMarkdownWithLimit(report Report, maxRunes int) string {
 	summaryBlock := renderSummary(report)
 	moduleHeader, moduleLines := renderModuleSection(report.ModuleDiffs)
-	addedHeader, addedRows := renderCapabilityTable("Added capabilities", report.Added)
-	removedHeader, removedRows := renderCapabilityTable("Removed capabilities", report.Removed)
-	detailsHeader, detailBlocks := renderDetailsBlocks(report.Added)
+	addedHeader, addedRows := renderCapabilityTable("Added capabilities", "Via", report.Added)
+	newPathsHeader, newPathsRows := renderCapabilityTable("New paths to existing capabilities", "New via", report.NewPaths)
+	removedHeader, removedRows := renderCapabilityTable("Removed capabilities", "Via", report.Removed)
+	detailsHeader, detailBlocks := renderDetailsBlocks(report.Added, report.NewPaths)
 
-	full := joinAll(summaryBlock, moduleHeader, moduleLines, addedHeader, addedRows, removedHeader, removedRows, detailsHeader, detailBlocks)
+	full := joinAll(
+		summaryBlock,
+		moduleHeader, moduleLines,
+		addedHeader, addedRows,
+		newPathsHeader, newPathsRows,
+		removedHeader, removedRows,
+		detailsHeader, detailBlocks,
+	)
 	if utf8.RuneCountInString(full) <= maxRunes {
 		return full
 	}
@@ -111,6 +119,7 @@ func renderMarkdownWithLimit(report Report, maxRunes int) string {
 
 	appendListSection(&b, &used, budget, moduleHeader, moduleLines, "\n")
 	appendTableSection(&b, &used, budget, addedHeader, addedRows)
+	appendTableSection(&b, &used, budget, newPathsHeader, newPathsRows)
 	appendTableSection(&b, &used, budget, removedHeader, removedRows)
 	appendDetailsSection(&b, &used, budget, detailsHeader, detailBlocks)
 
@@ -122,6 +131,7 @@ func joinAll(
 	summary string,
 	modHeader string, modLines []string,
 	addedHeader string, addedRows []string,
+	newPathsHeader string, newPathsRows []string,
 	removedHeader string, removedRows []string,
 	detailsHeader string, detailBlocks []detailBlock,
 ) string {
@@ -137,6 +147,13 @@ func joinAll(
 	if len(addedRows) > 0 {
 		b.WriteString(addedHeader)
 		for _, row := range addedRows {
+			b.WriteString(row)
+		}
+		b.WriteByte('\n')
+	}
+	if len(newPathsRows) > 0 {
+		b.WriteString(newPathsHeader)
+		for _, row := range newPathsRows {
 			b.WriteString(row)
 		}
 		b.WriteByte('\n')
@@ -239,9 +256,14 @@ func renderSummary(report Report) string {
 	var b strings.Builder
 	if report.Verdict == VerdictSafe {
 		b.WriteString("## ✅ No new capabilities\n\n")
-		if len(report.Removed) == 0 {
+		switch {
+		case len(report.NewPaths) > 0 && len(report.Removed) == 0:
+			fmt.Fprintf(&b, "No new capabilities were added, but **%d** new path(s) to existing capability grant(s) were detected (review recommended).\n", len(report.NewPaths))
+		case len(report.NewPaths) > 0 && len(report.Removed) > 0:
+			fmt.Fprintf(&b, "No new capabilities were added and **%d** capability grant(s) were removed, while **%d** new path(s) to existing capability grant(s) were detected (review recommended).\n", len(report.Removed), len(report.NewPaths))
+		case len(report.Removed) == 0:
 			b.WriteString("No new capabilities were added in this change (safe from a capability perspective / LGTM).\n")
-		} else {
+		default:
 			fmt.Fprintf(&b, "No new capabilities were added and **%d** capability grant(s) were removed (safe from a capability perspective / LGTM).\n", len(report.Removed))
 		}
 	} else {
@@ -254,14 +276,21 @@ func renderSummary(report Report) string {
 			report.CountsBySeverity[SeverityMedium],
 			report.CountsBySeverity[SeverityLow],
 		)
+		if len(report.NewPaths) > 0 {
+			fmt.Fprintf(&b, ", **%d** new path(s) to existing capability grant(s)", len(report.NewPaths))
+		}
 		if len(report.Removed) > 0 {
 			fmt.Fprintf(&b, " and **%d** removed capability grant(s)", len(report.Removed))
 		}
 		b.WriteString(".\n")
 	}
 
-	if report.IgnoredAdded > 0 || report.IgnoredRemoved > 0 {
-		fmt.Fprintf(&b, "\nIgnored by configuration: %d added, %d removed.\n", report.IgnoredAdded, report.IgnoredRemoved)
+	if report.IgnoredAdded > 0 || report.IgnoredRemoved > 0 || report.IgnoredNewPaths > 0 {
+		if report.IgnoredNewPaths > 0 {
+			fmt.Fprintf(&b, "\nIgnored by configuration: %d added, %d removed, %d new path(s).\n", report.IgnoredAdded, report.IgnoredRemoved, report.IgnoredNewPaths)
+		} else {
+			fmt.Fprintf(&b, "\nIgnored by configuration: %d added, %d removed.\n", report.IgnoredAdded, report.IgnoredRemoved)
+		}
 	}
 	b.WriteByte('\n')
 	return b.String()
@@ -287,20 +316,20 @@ func renderModuleSection(diffs []ModuleDiff) (string, []string) {
 	return header, lines
 }
 
-func renderCapabilityTable(title string, changes []CapabilityChange) (string, []string) {
+func renderCapabilityTable(title, viaHeader string, changes []CapabilityChange) (string, []string) {
 	if len(changes) == 0 {
 		return "", nil
 	}
 	header := fmt.Sprintf(
-		"### %s\n\n| Severity | Capability | Package | Relation | Via |\n| :--- | :--- | :--- | :--- | :--- |\n",
-		title,
+		"### %s\n\n| Severity | Capability | Package | Relation | %s |\n| :--- | :--- | :--- | :--- | :--- |\n",
+		title, viaHeader,
 	)
 	rows := make([]string, 0, len(changes))
 	for _, ch := range changes {
 		sevLabel := formatSeverityBadge(ch.Severity)
 		capCell := formatCapabilityCell(ch.Capability, ch.Severity)
 		pkgCell := escapeTableCell(escapeInlineCode(truncateRunes(ch.PackageDir, maxCellRunes)))
-		relCell := formatRelation(ch.Direct, ch.Transitive)
+		relCell := formatRelation(ch.Direct, ch.Transitive, ch.BecameDirect)
 		viaCell := formatViaPackages(ch.ViaPackages)
 		rows = append(rows, fmt.Sprintf("| %s | %s | %s | %s | %s |\n", sevLabel, capCell, pkgCell, relCell, viaCell))
 	}
@@ -328,17 +357,22 @@ func formatCapabilityCell(cap capslock.CapabilityName, sev Severity) string {
 	return code
 }
 
-func formatRelation(direct, transitive bool) string {
+func formatRelation(direct, transitive, becameDirect bool) string {
+	var base string
 	switch {
 	case direct && transitive:
-		return "direct, transitive"
+		base = "direct, transitive"
 	case direct:
-		return "direct"
+		base = "direct"
 	case transitive:
-		return "transitive"
+		base = "transitive"
 	default:
 		return "-"
 	}
+	if becameDirect {
+		return base + " (was transitive)"
+	}
+	return base
 }
 
 func formatViaPackages(pkgs []string) string {
@@ -405,17 +439,30 @@ func (d detailBlock) fitWithin(budget int) (string, bool) {
 	return b.String(), true
 }
 
-func renderDetailsBlocks(added []CapabilityChange) (string, []detailBlock) {
+func renderDetailsBlocks(added, newPaths []CapabilityChange) (string, []detailBlock) {
 	var blocks []detailBlock
-	for _, ch := range added {
+	blocks = appendGrantDetailBlocks(blocks, added, false)
+	blocks = appendGrantDetailBlocks(blocks, newPaths, true)
+	if len(blocks) == 0 {
+		return "", nil
+	}
+	return "### Call path details\n\n", blocks
+}
+
+func appendGrantDetailBlocks(blocks []detailBlock, changes []CapabilityChange, isNewPath bool) []detailBlock {
+	for _, ch := range changes {
 		if len(ch.CallPaths) == 0 {
 			continue
+		}
+		tagPrefix := strings.ToUpper(ch.Severity.String())
+		if isNewPath {
+			tagPrefix += ", new path"
 		}
 		summary := fmt.Sprintf(
 			"<details>\n<summary><code>%s</code> — <code>%s</code> (%s, %d call path(s))</summary>\n\n",
 			html.EscapeString(truncateRunes(ch.PackageDir, maxCellRunes)),
 			html.EscapeString(truncateRunes(string(ch.Capability), maxCellRunes)),
-			strings.ToUpper(ch.Severity.String()),
+			tagPrefix,
 			len(ch.CallPaths),
 		)
 		lines := make([]string, 0, len(ch.CallPaths))
@@ -428,10 +475,7 @@ func renderDetailsBlocks(added []CapabilityChange) (string, []detailBlock) {
 			closeTag: "\n</details>\n\n",
 		})
 	}
-	if len(blocks) == 0 {
-		return "", nil
-	}
-	return "### Call path details\n\n", blocks
+	return blocks
 }
 
 func formatCallPath(cp capslock.CallPath) string {

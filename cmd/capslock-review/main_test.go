@@ -197,9 +197,14 @@ func readVerdictJSON(t *testing.T, path string) review.VerdictSummary {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		t.Fatalf("Unmarshal raw verdict JSON %q error: %v", string(raw), err)
 	}
-	for _, key := range []string{"verdict", "added", "removed", "ignored", "high", "medium", "low"} {
+	for _, key := range []string{"verdict", "added", "removed", "new_paths", "ignored", "high", "medium", "low"} {
 		if _, ok := fields[key]; !ok {
 			t.Fatalf("verdict JSON missing expected key %q: %s", key, string(raw))
+		}
+	}
+	for key := range fields {
+		if key != "verdict" && strings.Contains(key, "verdict") {
+			t.Fatalf("verdict JSON key %q must not contain substring 'verdict' (breaks action.yml sed): %s", key, string(raw))
 		}
 	}
 	var summary review.VerdictSummary

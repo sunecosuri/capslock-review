@@ -13,23 +13,26 @@ const MaxEvidenceCallPathsPerGrant = 10
 
 // EvidencePack is the versioned machine-readable capability diff payload.
 type EvidencePack struct {
-	Version int                    `json:"version"`
-	Verdict string                 `json:"verdict"`
-	Counts  EvidenceCounts         `json:"counts"`
-	Modules []EvidenceModule       `json:"modules"`
-	Added   []EvidenceAddedGrant   `json:"added"`
-	Removed []EvidenceRemovedGrant `json:"removed"`
+	Version  int                    `json:"version"`
+	Verdict  string                 `json:"verdict"`
+	Counts   EvidenceCounts         `json:"counts"`
+	Modules  []EvidenceModule       `json:"modules"`
+	Added    []EvidenceAddedGrant   `json:"added"`
+	NewPaths []EvidenceNewPath      `json:"new_paths"`
+	Removed  []EvidenceRemovedGrant `json:"removed"`
 }
 
-// EvidenceCounts summarizes added, removed, ignored, and per-severity counts.
+// EvidenceCounts summarizes added, removed, new-path, ignored, and per-severity counts.
 type EvidenceCounts struct {
-	Added          int `json:"added"`
-	Removed        int `json:"removed"`
-	IgnoredAdded   int `json:"ignored_added"`
-	IgnoredRemoved int `json:"ignored_removed"`
-	High           int `json:"high"`
-	Medium         int `json:"medium"`
-	Low            int `json:"low"`
+	Added           int `json:"added"`
+	Removed         int `json:"removed"`
+	NewPaths        int `json:"new_paths"`
+	IgnoredAdded    int `json:"ignored_added"`
+	IgnoredRemoved  int `json:"ignored_removed"`
+	IgnoredNewPaths int `json:"ignored_new_paths"`
+	High            int `json:"high"`
+	Medium          int `json:"medium"`
+	Low             int `json:"low"`
 }
 
 // EvidenceModule records a Go module version or presence change between base and head.
@@ -57,6 +60,23 @@ type EvidenceAddedGrant struct {
 	Direct             bool                 `json:"direct"`
 	Transitive         bool                 `json:"transitive"`
 	ViaPackages        []string             `json:"via_packages"`
+	NewFunctions       []string             `json:"new_functions"`
+	CallPaths          []EvidenceCallPath   `json:"call_paths"`
+	CallPathCount      int                  `json:"call_path_count"`
+	CallPathsTruncated bool                 `json:"call_paths_truncated"`
+}
+
+// EvidenceNewPath describes newly detected call paths or via packages on an existing grant.
+type EvidenceNewPath struct {
+	Package            string               `json:"package"`
+	PackageName        string               `json:"package_name"`
+	Module             *EvidenceGrantModule `json:"module"`
+	Capability         string               `json:"capability"`
+	Severity           string               `json:"severity"`
+	Direct             bool                 `json:"direct"`
+	Transitive         bool                 `json:"transitive"`
+	BecameDirect       bool                 `json:"became_direct"`
+	NewViaPackages     []string             `json:"new_via_packages"`
 	NewFunctions       []string             `json:"new_functions"`
 	CallPaths          []EvidenceCallPath   `json:"call_paths"`
 	CallPathCount      int                  `json:"call_path_count"`
@@ -129,21 +149,8 @@ func buildEvidencePack(report Report, maxCallPaths int) (EvidencePack, error) {
 
 	added := make([]EvidenceAddedGrant, 0, len(report.Added))
 	for _, ch := range report.Added {
-		var mod *EvidenceGrantModule
-		if ch.ModulePath != "" {
-			mod = &EvidenceGrantModule{
-				Path:        ch.ModulePath,
-				BaseVersion: ch.ModuleBaseVersion,
-				HeadVersion: ch.ModuleHeadVersion,
-			}
-		}
-
-		totalPaths := len(ch.CallPaths)
-		limit := min(maxCallPaths, totalPaths)
-		callPaths := make([]EvidenceCallPath, 0, limit)
-		for _, cp := range ch.CallPaths[:limit] {
-			callPaths = append(callPaths, convertEvidenceCallPath(cp))
-		}
+		mod := buildEvidenceGrantModule(ch)
+		callPaths, totalPaths, truncated := capEvidenceCallPaths(ch.CallPaths, maxCallPaths)
 
 		added = append(added, EvidenceAddedGrant{
 			Package:            ch.PackageDir,
@@ -157,7 +164,29 @@ func buildEvidencePack(report Report, maxCallPaths int) (EvidencePack, error) {
 			NewFunctions:       nonNilStrings(ch.NewFunctions),
 			CallPaths:          callPaths,
 			CallPathCount:      totalPaths,
-			CallPathsTruncated: limit < totalPaths,
+			CallPathsTruncated: truncated,
+		})
+	}
+
+	newPaths := make([]EvidenceNewPath, 0, len(report.NewPaths))
+	for _, ch := range report.NewPaths {
+		mod := buildEvidenceGrantModule(ch)
+		callPaths, totalPaths, truncated := capEvidenceCallPaths(ch.CallPaths, maxCallPaths)
+
+		newPaths = append(newPaths, EvidenceNewPath{
+			Package:            ch.PackageDir,
+			PackageName:        ch.PackageName,
+			Module:             mod,
+			Capability:         string(ch.Capability),
+			Severity:           ch.Severity.String(),
+			Direct:             ch.Direct,
+			Transitive:         ch.Transitive,
+			BecameDirect:       ch.BecameDirect,
+			NewViaPackages:     nonNilStrings(ch.ViaPackages),
+			NewFunctions:       nonNilStrings(ch.NewFunctions),
+			CallPaths:          callPaths,
+			CallPathCount:      totalPaths,
+			CallPathsTruncated: truncated,
 		})
 	}
 
@@ -175,18 +204,42 @@ func buildEvidencePack(report Report, maxCallPaths int) (EvidencePack, error) {
 		Version: 1,
 		Verdict: verdictStr,
 		Counts: EvidenceCounts{
-			Added:          len(report.Added),
-			Removed:        len(report.Removed),
-			IgnoredAdded:   report.IgnoredAdded,
-			IgnoredRemoved: report.IgnoredRemoved,
-			High:           report.CountsBySeverity[SeverityHigh],
-			Medium:         report.CountsBySeverity[SeverityMedium],
-			Low:            report.CountsBySeverity[SeverityLow],
+			Added:           len(report.Added),
+			Removed:         len(report.Removed),
+			NewPaths:        len(report.NewPaths),
+			IgnoredAdded:    report.IgnoredAdded,
+			IgnoredRemoved:  report.IgnoredRemoved,
+			IgnoredNewPaths: report.IgnoredNewPaths,
+			High:            report.CountsBySeverity[SeverityHigh],
+			Medium:          report.CountsBySeverity[SeverityMedium],
+			Low:             report.CountsBySeverity[SeverityLow],
 		},
-		Modules: modules,
-		Added:   added,
-		Removed: removed,
+		Modules:  modules,
+		Added:    added,
+		NewPaths: newPaths,
+		Removed:  removed,
 	}, nil
+}
+
+func buildEvidenceGrantModule(ch CapabilityChange) *EvidenceGrantModule {
+	if ch.ModulePath == "" {
+		return nil
+	}
+	return &EvidenceGrantModule{
+		Path:        ch.ModulePath,
+		BaseVersion: ch.ModuleBaseVersion,
+		HeadVersion: ch.ModuleHeadVersion,
+	}
+}
+
+func capEvidenceCallPaths(src []capslock.CallPath, maxCallPaths int) ([]EvidenceCallPath, int, bool) {
+	totalPaths := len(src)
+	limit := min(maxCallPaths, totalPaths)
+	callPaths := make([]EvidenceCallPath, 0, limit)
+	for _, cp := range src[:limit] {
+		callPaths = append(callPaths, convertEvidenceCallPath(cp))
+	}
+	return callPaths, totalPaths, limit < totalPaths
 }
 
 func convertEvidenceCallPath(cp capslock.CallPath) EvidenceCallPath {

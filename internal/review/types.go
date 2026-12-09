@@ -74,7 +74,7 @@ func (v Verdict) String() string {
 	}
 }
 
-// CapabilityChange describes one added or removed (package, capability) grant.
+// CapabilityChange describes one added, removed, or newly-pathed (package, capability) grant.
 type CapabilityChange struct {
 	PackageDir        string
 	PackageName       string
@@ -85,6 +85,7 @@ type CapabilityChange struct {
 	Severity          Severity
 	Direct            bool
 	Transitive        bool
+	BecameDirect      bool
 	ViaPackages       []string
 	NewFunctions      []string
 	CallPaths         []capslock.CallPath
@@ -111,8 +112,10 @@ type ModuleDiff struct {
 type Report struct {
 	Verdict          Verdict
 	Added            []CapabilityChange
+	NewPaths         []CapabilityChange
 	Removed          []CapabilityChange
 	IgnoredAdded     int
+	IgnoredNewPaths  int
 	IgnoredRemoved   int
 	ModuleDiffs      []ModuleDiff
 	CountsBySeverity map[Severity]int

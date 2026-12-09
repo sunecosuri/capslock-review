@@ -337,3 +337,236 @@ func TestOversizedSingleDetailBlockTruncatesCleanly(t *testing.T) {
 		t.Fatal("expected truncation notice")
 	}
 }
+
+func TestNewPathsToExistingCapabilities(t *testing.T) {
+	t.Run("line shift only does not trigger new paths", func(t *testing.T) {
+		base := capslock.Snapshot{
+			Grants: map[capslock.GrantKey]capslock.Grant{
+				{PackageDir: "example.com/cmd/app", Capability: "EXEC"}: {
+					PackageName: "main",
+					Transitive:  true,
+					ViaPackages: []string{"example.com/depA"},
+					Functions:   []string{"example.com/cmd/app.main"},
+					CallPaths: []capslock.CallPath{
+						{
+							DepPath: "example.com/cmd/app.main example.com/depA.Run os/exec.Command",
+							Steps: []capslock.CallStep{
+								{Name: "example.com/cmd/app.main", Package: "example.com/cmd/app"},
+								{Name: "example.com/depA.Run", Package: "example.com/depA", Site: &capslock.Site{Filename: "main.go", Line: 10, Column: 2}},
+								{Name: "os/exec.Command", Package: "os/exec", Site: &capslock.Site{Filename: "dep.go", Line: 5, Column: 4}},
+							},
+						},
+					},
+				},
+			},
+		}
+		head := capslock.Snapshot{
+			Grants: map[capslock.GrantKey]capslock.Grant{
+				{PackageDir: "example.com/cmd/app", Capability: "EXEC"}: {
+					PackageName: "main",
+					Transitive:  true,
+					ViaPackages: []string{"example.com/depA"},
+					Functions:   []string{"example.com/cmd/app.main"},
+					CallPaths: []capslock.CallPath{
+						{
+							DepPath: "example.com/cmd/app.main example.com/depA.Run os/exec.Command",
+							Steps: []capslock.CallStep{
+								{Name: "example.com/cmd/app.main", Package: "example.com/cmd/app"},
+								{Name: "example.com/depA.Run", Package: "example.com/depA", Site: &capslock.Site{Filename: "main.go", Line: 42, Column: 9}},
+								{Name: "os/exec.Command", Package: "os/exec", Site: &capslock.Site{Filename: "dep.go", Line: 99, Column: 1}},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		report := review.Analyze(base, head, config.Default())
+		if len(report.NewPaths) != 0 {
+			t.Fatalf("expected 0 NewPaths on line shift only, got %+v", report.NewPaths)
+		}
+		if report.Verdict != review.VerdictSafe {
+			t.Errorf("Verdict = %v, want VerdictSafe", report.Verdict)
+		}
+	})
+
+	t.Run("new paths only keeps safe verdict, drops LGTM, separates counts, and tracks became direct", func(t *testing.T) {
+		base := capslock.Snapshot{
+			Modules: map[string]string{"example.com/depB": "v1.0.0"},
+			Grants: map[capslock.GrantKey]capslock.Grant{
+				{PackageDir: "example.com/cmd/app", Capability: "EXEC"}: {
+					PackageName: "main",
+					Transitive:  true,
+					ViaPackages: []string{"example.com/depA"},
+					Functions:   []string{"example.com/cmd/app.main"},
+					CallPaths: []capslock.CallPath{
+						{
+							DepPath: "example.com/cmd/app.main example.com/depA.Run os/exec.Command",
+							Steps: []capslock.CallStep{
+								{Name: "example.com/cmd/app.main", Package: "example.com/cmd/app"},
+								{Name: "example.com/depA.Run", Package: "example.com/depA"},
+								{Name: "os/exec.Command", Package: "os/exec"},
+							},
+						},
+					},
+				},
+			},
+		}
+		head := capslock.Snapshot{
+			Modules: map[string]string{"example.com/depB": "v1.1.0"},
+			Grants: map[capslock.GrantKey]capslock.Grant{
+				{PackageDir: "example.com/cmd/app", Capability: "EXEC"}: {
+					PackageName: "main",
+					Direct:      true,
+					Transitive:  true,
+					ViaPackages: []string{"example.com/depA", "example.com/depB"},
+					Functions:   []string{"example.com/cmd/app.helper", "example.com/cmd/app.main"},
+					CallPaths: []capslock.CallPath{
+						{
+							DepPath: "example.com/cmd/app.main example.com/depA.Run os/exec.Command",
+							Steps: []capslock.CallStep{
+								{Name: "example.com/cmd/app.main", Package: "example.com/cmd/app"},
+								{Name: "example.com/depA.Run", Package: "example.com/depA"},
+								{Name: "os/exec.Command", Package: "os/exec"},
+							},
+						},
+						{
+							DepPath: "example.com/cmd/app.helper example.com/depB.init os/exec.Command",
+							Steps: []capslock.CallStep{
+								{Name: "example.com/cmd/app.helper", Package: "example.com/cmd/app"},
+								{Name: "example.com/depB.init", Package: "example.com/depB"},
+								{Name: "os/exec.Command", Package: "os/exec"},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		report := review.Analyze(base, head, config.Default())
+		if report.Verdict != review.VerdictSafe {
+			t.Fatalf("Verdict = %v, want VerdictSafe", report.Verdict)
+		}
+		if len(report.Added) != 0 {
+			t.Fatalf("Added len = %d, want 0", len(report.Added))
+		}
+		if report.CountsBySeverity[review.SeverityHigh] != 0 {
+			t.Errorf("CountsBySeverity[High] = %d, want 0 (must stay separate from Added)", report.CountsBySeverity[review.SeverityHigh])
+		}
+		if len(report.NewPaths) != 1 {
+			t.Fatalf("NewPaths len = %d, want 1", len(report.NewPaths))
+		}
+		np := report.NewPaths[0]
+		if np.Severity != review.SeverityHigh || !np.BecameDirect {
+			t.Errorf("NewPaths[0] = %+v, want SeverityHigh and BecameDirect=true", np)
+		}
+		if len(np.ViaPackages) != 1 || np.ViaPackages[0] != "example.com/depB" {
+			t.Errorf("ViaPackages = %v, want [example.com/depB]", np.ViaPackages)
+		}
+		if len(np.NewFunctions) != 1 || np.NewFunctions[0] != "example.com/cmd/app.helper" {
+			t.Errorf("NewFunctions = %v, want [example.com/cmd/app.helper]", np.NewFunctions)
+		}
+		if len(np.CallPaths) != 1 || !strings.Contains(np.CallPaths[0].DepPath, "depB.init") {
+			t.Errorf("CallPaths = %+v, want only new depB path", np.CallPaths)
+		}
+
+		md := review.RenderMarkdown(report)
+		for _, want := range []string{
+			"## ✅ No new capabilities",
+			"**1** new path(s) to existing capability grant(s) were detected (review recommended)",
+			"### New paths to existing capabilities",
+			"direct, transitive (was transitive)",
+			"`example.com/depB`",
+			"### Call path details",
+			"(HIGH, new path, 1 call path(s))",
+			"example.com/depB.init",
+		} {
+			if !strings.Contains(md, want) {
+				t.Errorf("markdown missing %q:\n%s", want, md)
+			}
+		}
+		if strings.Contains(md, "LGTM") {
+			t.Errorf("markdown with NewPaths must not contain LGTM:\n%s", md)
+		}
+	})
+
+	t.Run("ignore severity suppresses new paths and counts IgnoredNewPaths", func(t *testing.T) {
+		cfg, err := config.ParseBytes([]byte("capabilities:\n  EXEC: ignore\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := capslock.Snapshot{
+			Grants: map[capslock.GrantKey]capslock.Grant{
+				{PackageDir: "example.com/cmd/app", Capability: "EXEC"}: {
+					Transitive:  true,
+					ViaPackages: []string{"example.com/depA"},
+				},
+			},
+		}
+		head := capslock.Snapshot{
+			Grants: map[capslock.GrantKey]capslock.Grant{
+				{PackageDir: "example.com/cmd/app", Capability: "EXEC"}: {
+					Transitive:  true,
+					ViaPackages: []string{"example.com/depA", "example.com/depB"},
+				},
+			},
+		}
+		report := review.Analyze(base, head, cfg)
+		if len(report.NewPaths) != 0 || report.IgnoredNewPaths != 1 {
+			t.Fatalf("NewPaths=%d IgnoredNewPaths=%d, want 0 and 1", len(report.NewPaths), report.IgnoredNewPaths)
+		}
+		md := review.RenderMarkdown(report)
+		if !strings.Contains(md, "LGTM") || !strings.Contains(md, "Ignored by configuration: 0 added, 0 removed, 1 new path(s).") {
+			t.Errorf("unexpected markdown when all new paths ignored:\n%s", md)
+		}
+	})
+
+	t.Run("oversized new paths report stays within MaxCommentRunes with valid details", func(t *testing.T) {
+		base := capslock.Snapshot{Grants: map[capslock.GrantKey]capslock.Grant{}}
+		head := capslock.Snapshot{Grants: map[capslock.GrantKey]capslock.Grant{}}
+		for i := 0; i < 400; i++ {
+			pkgDir := fmt.Sprintf("example.com/megamodule/pkg%03d/日本語パッケージ", i)
+			key := capslock.GrantKey{PackageDir: pkgDir, Capability: "EXEC"}
+			base.Grants[key] = capslock.Grant{
+				PackageName: fmt.Sprintf("pkg%03d", i),
+				Transitive:  true,
+				ViaPackages: []string{"example.com/vendor/old"},
+				CallPaths: []capslock.CallPath{{
+					DepPath: pkgDir + ".Old example.com/vendor/old.Run os/exec.Command",
+					Steps:   []capslock.CallStep{{Name: pkgDir + ".Old", Package: pkgDir}, {Name: "os/exec.Command", Package: "os/exec"}},
+				}},
+			}
+			head.Grants[key] = capslock.Grant{
+				PackageName: fmt.Sprintf("pkg%03d", i),
+				Transitive:  true,
+				ViaPackages: []string{"example.com/vendor/old", "example.com/vendor/new"},
+				CallPaths: []capslock.CallPath{
+					base.Grants[key].CallPaths[0],
+					{
+						DepPath: pkgDir + ".New example.com/vendor/new.Exec os/exec.Command",
+						Steps: []capslock.CallStep{
+							{Name: pkgDir + ".New", Package: pkgDir},
+							{Name: "example.com/vendor/new.Exec", Package: "example.com/vendor/new", Site: &capslock.Site{Filename: "new.go", Line: 12, Column: 3}},
+							{Name: "os/exec.Command", Package: "os/exec"},
+						},
+					},
+				},
+			}
+		}
+
+		report := review.Analyze(base, head, config.Default())
+		md, err := review.RenderMarkdownWithEvidence(report)
+		if err != nil {
+			t.Fatalf("RenderMarkdownWithEvidence error: %v", err)
+		}
+		if got := utf8.RuneCountInString(md); got > review.MaxCommentRunes {
+			t.Fatalf("rune count %d exceeds MaxCommentRunes (%d)", got, review.MaxCommentRunes)
+		}
+		if open, close := strings.Count(md, "<details>"), strings.Count(md, "</details>"); open != close {
+			t.Fatalf("unbalanced details tags: open=%d close=%d", open, close)
+		}
+		if !utf8.ValidString(md) {
+			t.Fatal("invalid UTF-8")
+		}
+	})
+}

@@ -19,7 +19,23 @@ func Analyze(base, head capslock.Snapshot, resolver SeverityResolver) Report {
 	}
 
 	for key, grant := range head.Grants {
-		if _, exists := base.Grants[key]; exists {
+		if baseGrant, exists := base.Grants[key]; exists {
+			newVia := diffStrings(grant.ViaPackages, baseGrant.ViaPackages)
+			newPaths := diffCallPaths(grant.CallPaths, baseGrant.CallPaths)
+			if len(newVia) == 0 && len(newPaths) == 0 {
+				continue
+			}
+			sev := resolveSeverity(resolver, key.Capability)
+			if sev == SeverityIgnore {
+				report.IgnoredNewPaths++
+				continue
+			}
+			change := newCapabilityChange(key, grant, sev, base.Modules, head.Modules)
+			change.BecameDirect = !baseGrant.Direct && grant.Direct
+			change.ViaPackages = newVia
+			change.NewFunctions = diffStrings(grant.Functions, baseGrant.Functions)
+			change.CallPaths = cloneCallPaths(newPaths)
+			report.NewPaths = append(report.NewPaths, change)
 			continue
 		}
 		sev := resolveSeverity(resolver, key.Capability)
@@ -28,7 +44,7 @@ func Analyze(base, head capslock.Snapshot, resolver SeverityResolver) Report {
 			continue
 		}
 		change := newCapabilityChange(key, grant, sev, base.Modules, head.Modules)
-		change.NewFunctions = diffFunctions(grant.Functions, base.Grants[key].Functions)
+		change.NewFunctions = diffStrings(grant.Functions, nil)
 		report.Added = append(report.Added, change)
 		report.CountsBySeverity[sev]++
 	}
@@ -52,6 +68,7 @@ func Analyze(base, head capslock.Snapshot, resolver SeverityResolver) Report {
 	}
 
 	sortChanges(report.Added)
+	sortChanges(report.NewPaths)
 	sortChanges(report.Removed)
 	report.ModuleDiffs = diffModules(base.Modules, head.Modules)
 
@@ -72,26 +89,7 @@ func newCapabilityChange(
 	baseMods, headMods map[string]string,
 ) CapabilityChange {
 	via := slices.Clone(grant.ViaPackages)
-	paths := make([]capslock.CallPath, len(grant.CallPaths))
-	for i, p := range grant.CallPaths {
-		steps := make([]capslock.CallStep, len(p.Steps))
-		for j, s := range p.Steps {
-			var siteCopy *capslock.Site
-			if s.Site != nil {
-				sc := *s.Site
-				siteCopy = &sc
-			}
-			steps[j] = capslock.CallStep{
-				Name:    s.Name,
-				Package: s.Package,
-				Site:    siteCopy,
-			}
-		}
-		paths[i] = capslock.CallPath{
-			DepPath: p.DepPath,
-			Steps:   steps,
-		}
-	}
+	paths := cloneCallPaths(grant.CallPaths)
 	modPath, modBaseVer, modHeadVer := resolveModule(key.PackageDir, baseMods, headMods)
 	return CapabilityChange{
 		PackageDir:        key.PackageDir,
@@ -130,31 +128,78 @@ func resolveModule(pkgDir string, baseMods, headMods map[string]string) (string,
 	return bestMod, baseMods[bestMod], headMods[bestMod]
 }
 
-func diffFunctions(headFuncs, baseFuncs []string) []string {
-	if len(headFuncs) == 0 {
+func cloneCallPaths(src []capslock.CallPath) []capslock.CallPath {
+	if len(src) == 0 {
 		return nil
 	}
-	baseSet := make(map[string]struct{}, len(baseFuncs))
-	for _, fn := range baseFuncs {
-		if fn != "" {
-			baseSet[fn] = struct{}{}
+	paths := make([]capslock.CallPath, len(src))
+	for i, p := range src {
+		steps := make([]capslock.CallStep, len(p.Steps))
+		for j, s := range p.Steps {
+			var siteCopy *capslock.Site
+			if s.Site != nil {
+				sc := *s.Site
+				siteCopy = &sc
+			}
+			steps[j] = capslock.CallStep{
+				Name:    s.Name,
+				Package: s.Package,
+				Site:    siteCopy,
+			}
+		}
+		paths[i] = capslock.CallPath{
+			DepPath: p.DepPath,
+			Steps:   steps,
 		}
 	}
-	diffSet := make(map[string]struct{}, len(headFuncs))
-	for _, fn := range headFuncs {
-		if fn == "" {
+	return paths
+}
+
+func diffCallPaths(headPaths, basePaths []capslock.CallPath) []capslock.CallPath {
+	if len(headPaths) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(basePaths))
+	for _, cp := range basePaths {
+		seen[capslock.CallPathSignature(cp)] = struct{}{}
+	}
+	var out []capslock.CallPath
+	for _, cp := range headPaths {
+		sig := capslock.CallPathSignature(cp)
+		if _, exists := seen[sig]; exists {
 			continue
 		}
-		if _, exists := baseSet[fn]; !exists {
-			diffSet[fn] = struct{}{}
+		seen[sig] = struct{}{}
+		out = append(out, cp)
+	}
+	return out
+}
+
+func diffStrings(headItems, baseItems []string) []string {
+	if len(headItems) == 0 {
+		return nil
+	}
+	baseSet := make(map[string]struct{}, len(baseItems))
+	for _, item := range baseItems {
+		if item != "" {
+			baseSet[item] = struct{}{}
+		}
+	}
+	diffSet := make(map[string]struct{}, len(headItems))
+	for _, item := range headItems {
+		if item == "" {
+			continue
+		}
+		if _, exists := baseSet[item]; !exists {
+			diffSet[item] = struct{}{}
 		}
 	}
 	if len(diffSet) == 0 {
 		return nil
 	}
 	out := make([]string, 0, len(diffSet))
-	for fn := range diffSet {
-		out = append(out, fn)
+	for item := range diffSet {
+		out = append(out, item)
 	}
 	slices.Sort(out)
 	return out

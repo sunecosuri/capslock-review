@@ -198,17 +198,20 @@ func isStdlibPackage(pkg string) bool {
 	return !strings.Contains(first, ".")
 }
 
+// CallPathSignature returns a canonical comparison key for cp using depPath and each step's
+// package and function name while ignoring source file line and column numbers.
+func CallPathSignature(cp CallPath) string {
+	return callPathSignature(cp.DepPath, cp.Steps)
+}
+
 func callPathSignature(depPath string, steps []CallStep) string {
-	if depPath != "" {
-		return "dep:" + depPath
-	}
 	var b strings.Builder
-	for i, s := range steps {
-		if i > 0 {
-			b.WriteByte(' ')
-		}
+	b.WriteString("dep:")
+	b.WriteString(depPath)
+	for _, s := range steps {
+		b.WriteByte('\x00')
 		b.WriteString(s.Package)
-		b.WriteByte('.')
+		b.WriteByte('|')
 		b.WriteString(s.Name)
 	}
 	return b.String()

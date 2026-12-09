@@ -7,13 +7,14 @@ import (
 
 // VerdictSummary is the machine-readable JSON summary written by --verdict-output.
 type VerdictSummary struct {
-	Verdict string `json:"verdict"`
-	Added   int    `json:"added"`
-	Removed int    `json:"removed"`
-	Ignored int    `json:"ignored"`
-	High    int    `json:"high"`
-	Medium  int    `json:"medium"`
-	Low     int    `json:"low"`
+	Verdict  string `json:"verdict"`
+	Added    int    `json:"added"`
+	Removed  int    `json:"removed"`
+	NewPaths int    `json:"new_paths"`
+	Ignored  int    `json:"ignored"`
+	High     int    `json:"high"`
+	Medium   int    `json:"medium"`
+	Low      int    `json:"low"`
 }
 
 // RenderVerdictJSON encodes report's verdict and counts as a single-line JSON object ending in a newline.
@@ -24,13 +25,14 @@ func RenderVerdictJSON(report Report) ([]byte, error) {
 	}
 
 	summary := VerdictSummary{
-		Verdict: verdictStr,
-		Added:   len(report.Added),
-		Removed: len(report.Removed),
-		Ignored: report.IgnoredAdded + report.IgnoredRemoved,
-		High:    report.CountsBySeverity[SeverityHigh],
-		Medium:  report.CountsBySeverity[SeverityMedium],
-		Low:     report.CountsBySeverity[SeverityLow],
+		Verdict:  verdictStr,
+		Added:    len(report.Added),
+		Removed:  len(report.Removed),
+		NewPaths: len(report.NewPaths),
+		Ignored:  report.IgnoredAdded + report.IgnoredRemoved + report.IgnoredNewPaths,
+		High:     report.CountsBySeverity[SeverityHigh],
+		Medium:   report.CountsBySeverity[SeverityMedium],
+		Low:      report.CountsBySeverity[SeverityLow],
 	}
 
 	data, err := json.Marshal(summary)
