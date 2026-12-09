@@ -38,11 +38,13 @@ capslock-review --base base.json --head head.json
 | `--config` | No | `.capslock-review.yaml` | Path to the policy file. If omitted and `.capslock-review.yaml` is absent in the working directory, built-in defaults apply. If passed explicitly and missing, the command exits with code `1`. |
 | `--output` | No | stdout | File path where the Markdown report is written. |
 | `--verdict-output` | No | `""` | File path where a single-line JSON verdict summary is written. Can be combined with `--output` or stdout. |
+| `--evidence-output` | No | `""` | File path where a pretty-printed version-1 JSON evidence pack is written. |
+| `--embed-evidence` | No | `false` | Append the evidence JSON inside a collapsed `<details>` block at the end of the Markdown output. Works with stdout and `--output`. |
 
 Exit codes:
 
 - `0`: Report generated (both safe and new-capability verdicts exit `0`).
-- `1`: Failed to read or parse config, input JSON, or write `--output` or `--verdict-output`.
+- `1`: Failed to read or parse config, input JSON, or write `--output`, `--verdict-output`, or `--evidence-output`.
 - `2`: Invalid flags, unexpected positional arguments, or missing `--base` or `--head`.
 
 When `--verdict-output` is set, `capslock-review` writes a JSON object with this schema:
@@ -56,6 +58,73 @@ When `--verdict-output` is set, `capslock-review` writes a JSON object with this
 - `removed`: Count of non-ignored removed capability grants.
 - `ignored`: Total count of added and removed capability grants ignored by configuration.
 - `high`, `medium`, `low`: Counts of non-ignored added grants by severity.
+
+### Evidence pack (`--evidence-output` and `--embed-evidence`)
+
+Hand the evidence JSON pack to an AI agent alongside module and package context to judge whether a newly granted capability is plausible and expected for that package.
+
+When `--evidence-output` is set, `capslock-review` writes pretty-printed version-1 JSON (default cap of `10` call paths per added grant):
+
+```json
+{
+  "version": 1,
+  "verdict": "new_capabilities",
+  "counts": {
+    "added": 3,
+    "removed": 0,
+    "ignored_added": 0,
+    "ignored_removed": 0,
+    "high": 2,
+    "medium": 1,
+    "low": 0
+  },
+  "modules": [
+    {
+      "path": "example.com/extdep",
+      "change": "updated",
+      "base_version": "v1.0.0",
+      "head_version": "v1.1.0"
+    }
+  ],
+  "added": [
+    {
+      "package": "example.com/sampleapp",
+      "package_name": "main",
+      "module": null,
+      "capability": "EXEC",
+      "severity": "high",
+      "direct": false,
+      "transitive": true,
+      "via_packages": ["example.com/extdep"],
+      "new_functions": ["example.com/sampleapp.main"],
+      "call_paths": [
+        {
+          "dep_path": "example.com/sampleapp.main example.com/extdep.RunCmd os/exec.Command",
+          "steps": [
+            {
+              "name": "example.com/sampleapp.main",
+              "package": "example.com/sampleapp"
+            }
+          ]
+        }
+      ],
+      "call_path_count": 1,
+      "call_paths_truncated": false
+    }
+  ],
+  "removed": []
+}
+```
+
+Key fields and rules:
+
+- `modules[]`: Base-to-head Go module changes (`added`, `removed`, or `updated`), omitting empty version fields.
+- `added[].module`: `null` when no external module matches the package import path (for example, the main module), or `{ "path", "base_version", "head_version" }` using the longest matching module prefix.
+- `added[].new_functions`: Sorted distinct function names in the head grant minus functions in the base grant for the same `(package, capability)` key.
+- `added[].call_paths`, `call_path_count`, `call_paths_truncated`: Up to `10` call paths by default (`MaxEvidenceCallPathsPerGrant`). `call_path_count` records the total before capping, and `call_paths_truncated` is `true` when included paths are fewer than `call_path_count`.
+- `removed[]`: Basic identifiers only (`package`, optional `package_name`, `capability`, and `severity`).
+
+When `--embed-evidence` is set, `capslock-review` appends the JSON inside a collapsed `<details><summary>Evidence (JSON)</summary>...</details>` block at the end of the Markdown report while keeping the combined output within GitHub's comment limit (`64,000` runes). The human-readable report body comes first. If the combined comment exceeds `64,000` runes, `capslock-review` retries embedding with per-grant call-path caps of `5`, `2`, `1`, and `0`. If even cap `0` does not fit, it omits the JSON and appends a complete `<details>` block advising callers to use `--evidence-output` instead.
 
 ## Configure `.capslock-review.yaml`
 
@@ -195,7 +264,9 @@ When `config` is omitted, `action.yml` checks `<head-path>/<working-directory>/.
 
 ### Combine with other tools in one PR comment
 
-Set `post-comment: "false"` when you want the caller workflow to merge the `capslock-review` report with output from another tool, such as `govulncheck`, into a single sticky pull request comment. Report generation, `report-path` and `verdict` outputs, and `label-on-new-capabilities` label sync still run.
+Set `post-comment: "false"` when you want the caller workflow to merge the `capslock-review` report with output from another tool, such as `govulncheck`, into a single sticky pull request comment. Report generation, `report-path`, `evidence-path`, and `verdict` outputs, and `label-on-new-capabilities` label sync still run.
+
+The action keeps `report-path` plain (without embedded evidence JSON) and generates the embedded report only for the sticky PR comment it posts itself. Callers that build combined comments can compose `report-path` cleanly and attach or inspect `evidence-path` separately.
 
 ```yaml
 name: Dependency Security Review
@@ -294,14 +365,15 @@ jobs:
 | `working-directory` | No | `.` | Go module directory relative to `base-path` and `head-path`. |
 | `config` | No | `""` | Path to `.capslock-review.yaml` (absolute, or relative to `head-path` or working directory). |
 | `packages` | No | `./...` | Package pattern passed to `capslock -packages`. |
-| `post-comment` | No | `"true"` | Post or update the sticky pull request comment with the generated report. Set to `"false"` to skip only the sticky comment step. Report generation, `report-path` and `verdict` outputs, and label sync still run. |
+| `post-comment` | No | `"true"` | Post or update the sticky pull request comment with the generated report (including collapsed evidence JSON). Set to `"false"` to skip generating the embedded comment and skip the sticky comment step. Report generation, `report-path`, `evidence-path`, `verdict` outputs, and label sync still run. |
 | `comment-header` | No | `capslock-review` | Sticky comment identifier passed to `marocchino/sticky-pull-request-comment`. |
 | `label-on-new-capabilities` | No | `""` | Pull request label added when `verdict` is `new_capabilities` and removed when `verdict` is `no_new_capabilities`. Leave empty to disable labeling. |
 | `github-token` | No | `${{ github.token }}` | Token passed to `marocchino/sticky-pull-request-comment` and `gh` for PR label updates. |
 
 | Output | Description |
 | :--- | :--- |
-| `report-path` | Path to the generated Markdown report file. |
+| `report-path` | Path to the generated plain Markdown report file (without embedded evidence JSON). |
+| `evidence-path` | Path to the generated machine-readable evidence JSON file. |
 | `verdict` | Analysis verdict (`new_capabilities` or `no_new_capabilities`). |
 
 ## PR comment preview

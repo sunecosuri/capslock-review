@@ -17,7 +17,8 @@ capslock-review/
 │   │   └── config.go        # .capslock-review.yaml loader, defaults, validation
 │   └── review/
 │       ├── analyze.go       # Package x capability diffing and risk scoring
-│       ├── markdown.go      # Markdown rendering and safe comment truncation
+│       ├── evidence.go      # Version-1 machine-readable evidence JSON renderer
+│       ├── markdown.go      # Markdown rendering, evidence embedding, safe truncation
 │       ├── types.go         # Report, Diff, Severity, and Verdict domain types
 │       └── verdict.go       # Machine-readable verdict JSON encoding
 ├── testdata/
@@ -63,7 +64,7 @@ Boundary parsing converts wire JSON into normalized domain types once at the edg
 
 - `CapabilityName` (`string`): normalized capability identifier without the `CAPABILITY_` prefix (for example, `EXEC`, `FILES`, `NETWORK`, `MODIFY_SYSTEM_STATE/ENV`).
 - `GrantKey`: comparable key `{PackageDir string, Capability CapabilityName}` representing one package-capability pair.
-- `Grant`: aggregated capability record for a `GrantKey`, containing `PackageName`, `Direct bool`, `Transitive bool`, sorted `ViaPackages []string` (non-stdlib external packages appearing in `path`), and `CallPaths []CallPath` (retaining `DepPath` and `Steps` from function-granularity entries).
+- `Grant`: aggregated capability record for a `GrantKey`, containing `PackageName`, `Direct bool`, `Transitive bool`, sorted `ViaPackages []string` (non-stdlib external packages appearing in `path`), sorted `Functions []string` (distinct package-local function names from `path`, falling back to first step names), and `CallPaths []CallPath` (retaining `DepPath` and `Steps` from function-granularity entries).
 - `Snapshot`: normalized output of one `capslock` run, containing `Grants map[GrantKey]Grant`, `Modules map[string]string` (`module path -> version`), and `Packages []string`.
 - `Severity` (`uint8` enum): ordered levels `SeverityIgnore` (`0`), `SeverityLow` (`1`), `SeverityMedium` (`2`), `SeverityHigh` (`3`).
 - `Verdict` (`uint8` enum): `VerdictSafe` (zero non-ignored capabilities added) or `VerdictReviewRequired` (one or more non-ignored capabilities added).
@@ -102,11 +103,11 @@ Severity resolution checks an exact normalized capability name first (such as `M
 
 ## Processing flow
 
-1. **CLI boundary (`cmd/capslock-review`)**: Parse `--base`, `--head`, `--config`, `--output`, and `--verdict-output`. Require `--base` and `--head` file paths.
+1. **CLI boundary (`cmd/capslock-review`)**: Parse `--base`, `--head`, `--config`, `--output`, `--verdict-output`, `--evidence-output`, and `--embed-evidence`. Require `--base` and `--head` file paths.
 2. **Load configuration (`internal/config`)**: Decode YAML with `gopkg.in/yaml.v3` using strict field checking (`KnownFields(true)`). Validate `version`, `default_severity`, and every override value, and normalize capability keys.
-3. **Parse snapshots (`internal/capslock`)**: Read `--base` and `--head` JSON files into `Snapshot` values. Normalize `capabilityName` (falling back to `strings.TrimPrefix(capability, "CAPABILITY_")`), aggregate function-level entries by `(packageDir, capability)`, and extract `ViaPackages` and `Modules`.
+3. **Parse snapshots (`internal/capslock`)**: Read `--base` and `--head` JSON files into `Snapshot` values. Normalize `capabilityName` (falling back to `strings.TrimPrefix(capability, "CAPABILITY_")`), aggregate function-level entries by `(packageDir, capability)`, and extract `ViaPackages`, `Functions`, and `Modules`.
 4. **Analyze diff and risk (`internal/review`)**:
-   - Compute `Added` (`head` minus `base`) and `Removed` (`base` minus `head`) grants.
+   - Compute `Added` (`head` minus `base`) and `Removed` (`base` minus `head`) grants, plus `NewFunctions` and longest-prefix module association (`ModulePath`, `ModuleBaseVersion`, `ModuleHeadVersion`).
    - Apply effective severities. Exclude `ignore` entries from `Added` and `Removed` while counting them in `IgnoredAdded` and `IgnoredRemoved`.
    - Set `VerdictSafe` when `len(Added) == 0` (no change or removals only), and `VerdictReviewRequired` otherwise.
    - Sort changes by severity descending, capability ascending, and `packageDir` ascending.
@@ -116,7 +117,8 @@ Severity resolution checks an exact normalized capability name first (such as `M
    - Render the added and removed capability tables.
    - Render call paths inside collapsible `<details>` blocks.
    - Enforce a character budget of `64,000` runes (safe margin under GitHub's `65,536`-character PR comment limit) using structural section assembly so table rows, UTF-8 runes, and `<details>` tags are never cut mid-construct. Append an explicit truncation notice when content is omitted.
-6. **Emit output (`cmd/capslock-review`)**: Write the Markdown report to `--output` if set, or to stdout. If `--verdict-output` is set, write the JSON verdict summary (`{"verdict": ..., "added": ..., "removed": ..., "ignored": ..., "high": ..., "medium": ..., "low": ...}`) to that path.
+   - When `--embed-evidence` is enabled, append a collapsed `<details><summary>Evidence (JSON)</summary>...</details>` block via `RenderMarkdownWithEvidence`, stepping down embedded call-path caps (`10`, `5`, `2`, `1`, `0`) or falling back to an omission notice if needed to stay within `64,000` runes.
+6. **Emit output (`cmd/capslock-review`)**: Write the Markdown report to `--output` if set, or to stdout. If `--verdict-output` is set, write the JSON verdict summary (`{"verdict": ..., "added": ..., "removed": ..., "ignored": ..., "high": ..., "medium": ..., "low": ...}`) to that path. If `--evidence-output` is set, write the version-1 evidence JSON pack to that path.
 
 ## Design decisions
 
@@ -155,3 +157,13 @@ Adding a GitHub API client to the Go CLI would introduce authentication, retry, 
 Dependency update cooldowns (configured in Dependabot or Renovate) and complementary scanners such as `govulncheck` belong in the caller workflow rather than inside `action.yml` or `capslock-review`. Keeping `capslock-review` focused on capability diffing, verdict generation, and report rendering avoids coupling its installation steps, inputs, and failure semantics to unrelated tools.
 
 Comment posting in `action.yml` is opt-out (`post-comment: "true"` by default) rather than removed altogether. Single-tool workflows keep the zero-config default that posts and updates the sticky PR comment automatically, while workflows combining multiple checks into one comment can set `post-comment: "false"` and compose `outputs.report-path` caller-side. Keeping the `Sync PR label` step independent of `post-comment` ensures automated label updates continue to work when the caller manages comments itself.
+
+### 8. Evidence pack and collapsed comment embedding
+
+Human reviewers often cannot tell from a capability table alone whether a new capability is plausible for a package. `internal/review/evidence.go` produces a versioned (`version: 1`) JSON evidence pack for AI-assisted review without altering existing verdict semantics or Markdown tables:
+
+- **Function-level evidence retention**: `internal/capslock` aggregates entries at `(packageDir, capability)` granularity, so `Grant.Functions` retains distinct sorted `CallStep.Name` values where `step.Package == PackageDir` (falling back to each call path's first step name when none match). `review.Analyze` computes `NewFunctions` as the sorted set difference between head and base functions for that key.
+- **Longest-prefix module association**: `capslock`'s `moduleInfo` lists external modules and versions, omitting the main module. `review.Analyze` matches each grant's `PackageDir` against the union of base and head module maps by exact equality or `<module>/` prefix, picking the longest matching module path so nested sub-modules resolve accurately and main-module packages serialize `"module": null`.
+- **Call-path capping with totals**: `RenderEvidenceJSON` caps each added grant at `MaxEvidenceCallPathsPerGrant` (`10`) call paths to keep standalone evidence files bounded while recording `call_path_count` (total before capping) and `call_paths_truncated` (`true` when capped).
+- **Staged degradation for comment embedding**: `RenderMarkdownWithEvidence` treats the human-readable Markdown body as primary within `MaxCommentRunes` (`64,000`). It first tries appending the evidence block at cap `10`, then retries caps `5`, `2`, `1`, and `0`. If even cap `0` exceeds `MaxCommentRunes`, it renders the plain body within a reduced budget and appends a complete `<details>` block containing an omission note directing callers to `--evidence-output`, guaranteeing valid UTF-8, intact code fences, and balanced `<details>` tags.
+- **Action output split**: `action.yml` always runs `capslock-review` without `--embed-evidence` to produce `outputs.report-path` (plain Markdown) and `outputs.evidence-path` (`evidence.json`). Only when `post-comment` is enabled does it run a second pass with `--embed-evidence` to write a separate `comment-path` file for `marocchino/sticky-pull-request-comment`. Callers composing combined comments with `post-comment: "false"` keep a small plain `report-path` and can inspect `evidence-path` separately.

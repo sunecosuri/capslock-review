@@ -23,7 +23,7 @@ inputs:
     required: false
     default: "./..."
   post-comment:
-    description: Post or update the sticky pull request comment with the generated report. Set to "false" to only generate the report (outputs report-path and verdict) without posting, e.g. when the caller merges the report into a combined comment.
+    description: Post or update the sticky pull request comment with the generated report. Set to "false" to skip posting the comment (outputs report-path, evidence-path, and verdict), e.g. when the caller merges the report into a combined comment.
     required: false
     default: "true"
   comment-header:
@@ -41,8 +41,11 @@ inputs:
 
 outputs:
   report-path:
-    description: Path to the generated Markdown report file.
+    description: Path to the generated plain Markdown report file (without embedded evidence JSON).
     value: ${{ steps.generate-report.outputs.report-path }}
+  evidence-path:
+    description: Path to the generated machine-readable evidence JSON file.
+    value: ${{ steps.generate-report.outputs.evidence-path }}
   verdict:
     description: Analysis verdict ("new_capabilities" or "no_new_capabilities").
     value: ${{ steps.generate-report.outputs.verdict }}
@@ -60,6 +63,7 @@ runs:
         INPUT_WORKING_DIR: ${{ inputs.working-directory }}
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_PACKAGES: ${{ inputs.packages }}
+        INPUT_POST_COMMENT: ${{ inputs.post-comment }}
       run: |
         set -euo pipefail
 
@@ -116,7 +120,9 @@ runs:
         base_json="${work_dir}/base.json"
         head_json="${work_dir}/head.json"
         report_md="${work_dir}/report.md"
+        comment_md="${work_dir}/report-with-evidence.md"
         verdict_json="${work_dir}/verdict.json"
+        evidence_json="${work_dir}/evidence.json"
 
         (
           cd "$base_dir"
@@ -127,7 +133,7 @@ runs:
           capslock -packages="$INPUT_PACKAGES" -output=json > "$head_json"
         )
 
-        review_args=(--base "$base_json" --head "$head_json" --output "$report_md" --verdict-output "$verdict_json")
+        shared_args=(--base "$base_json" --head "$head_json")
         if [ -n "$INPUT_CONFIG" ]; then
           if [[ "$INPUT_CONFIG" == /* ]]; then
             config_path="$INPUT_CONFIG"
@@ -139,17 +145,20 @@ runs:
             # Let capslock-review report the missing explicit config path.
             config_path="$(cd "$INPUT_HEAD_PATH" && pwd -P)/${INPUT_CONFIG#./}"
           fi
-          review_args+=(--config "$config_path")
+          shared_args+=(--config "$config_path")
         elif [ -f "${head_dir%/}/.capslock-review.yaml" ]; then
-          review_args+=(--config "$(to_abs_existing_file "${head_dir%/}/.capslock-review.yaml")")
+          shared_args+=(--config "$(to_abs_existing_file "${head_dir%/}/.capslock-review.yaml")")
         elif [ -f "${INPUT_HEAD_PATH%/}/.capslock-review.yaml" ]; then
-          review_args+=(--config "$(to_abs_existing_file "${INPUT_HEAD_PATH%/}/.capslock-review.yaml")")
+          shared_args+=(--config "$(to_abs_existing_file "${INPUT_HEAD_PATH%/}/.capslock-review.yaml")")
         fi
 
         # Run in work_dir so an omitted --config never reads an unrelated workspace config file.
         (
           cd "$work_dir"
-          "$capslock_review_bin" "${review_args[@]}"
+          "$capslock_review_bin" "${shared_args[@]}" --output "$report_md" --verdict-output "$verdict_json" --evidence-output "$evidence_json"
+          if [ "$INPUT_POST_COMMENT" != "false" ]; then
+            "$capslock_review_bin" "${shared_args[@]}" --embed-evidence --output "$comment_md"
+          fi
         )
 
         verdict="$(tr -d '\r\n' < "$verdict_json" | sed -n 's/.*"verdict"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
@@ -161,7 +170,14 @@ runs:
             ;;
         esac
 
+        comment_path="$report_md"
+        if [ "$INPUT_POST_COMMENT" != "false" ]; then
+          comment_path="$comment_md"
+        fi
+
         printf 'report-path=%s\n' "$report_md" >> "$GITHUB_OUTPUT"
+        printf 'evidence-path=%s\n' "$evidence_json" >> "$GITHUB_OUTPUT"
+        printf 'comment-path=%s\n' "$comment_path" >> "$GITHUB_OUTPUT"
         printf 'verdict=%s\n' "$verdict" >> "$GITHUB_OUTPUT"
 
     - name: Post or update PR comment
@@ -172,7 +188,7 @@ runs:
       with:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         header: ${{ inputs.comment-header }}
-        path: ${{ steps.generate-report.outputs.report-path }}
+        path: ${{ steps.generate-report.outputs.comment-path }}
 
     - name: Sync PR label
       if: >-
