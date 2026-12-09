@@ -20,17 +20,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 
 	var (
-		basePath          string
-		headPath          string
-		configPath        string
-		outputPath        string
-		verdictOutputPath string
+		basePath           string
+		headPath           string
+		configPath         string
+		outputPath         string
+		verdictOutputPath  string
+		evidenceOutputPath string
+		embedEvidence      bool
 	)
 	fs.StringVar(&basePath, "base", "", "path to base capslock -output=json file (required)")
 	fs.StringVar(&headPath, "head", "", "path to head capslock -output=json file (required)")
 	fs.StringVar(&configPath, "config", "", "path to .capslock-review.yaml config file (optional)")
 	fs.StringVar(&outputPath, "output", "", "path to write Markdown output instead of stdout (optional)")
 	fs.StringVar(&verdictOutputPath, "verdict-output", "", "path to write verdict summary JSON (optional)")
+	fs.StringVar(&evidenceOutputPath, "evidence-output", "", "path to write machine-readable evidence JSON (optional)")
+	fs.BoolVar(&embedEvidence, "embed-evidence", false, "append collapsed evidence JSON block to Markdown output")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -64,7 +68,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	report := review.Analyze(baseSnap, headSnap, cfg)
-	markdown := review.RenderMarkdown(report)
+	var markdown string
+	if embedEvidence {
+		markdown, err = review.RenderMarkdownWithEvidence(report)
+		if err != nil {
+			fmt.Fprintf(stderr, "error rendering markdown with evidence: %v\n", err)
+			return 1
+		}
+	} else {
+		markdown = review.RenderMarkdown(report)
+	}
 
 	if outputPath != "" {
 		if err := os.WriteFile(outputPath, []byte(markdown), 0o644); err != nil {
@@ -84,6 +97,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		if err := os.WriteFile(verdictOutputPath, verdictJSON, 0o644); err != nil {
 			fmt.Fprintf(stderr, "error writing verdict output %s: %v\n", verdictOutputPath, err)
+			return 1
+		}
+	}
+
+	if evidenceOutputPath != "" {
+		evidenceJSON, err := review.RenderEvidenceJSON(report)
+		if err != nil {
+			fmt.Fprintf(stderr, "error rendering evidence JSON: %v\n", err)
+			return 1
+		}
+		if err := os.WriteFile(evidenceOutputPath, evidenceJSON, 0o644); err != nil {
+			fmt.Fprintf(stderr, "error writing evidence output %s: %v\n", evidenceOutputPath, err)
 			return 1
 		}
 	}

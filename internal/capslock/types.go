@@ -50,6 +50,7 @@ type Grant struct {
 	Direct      bool
 	Transitive  bool
 	ViaPackages []string
+	Functions   []string
 	CallPaths   []CallPath
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -64,6 +65,7 @@ func TestCLIErrors(t *testing.T) {
 		{name: "missing config file", args: []string{"--base", basePath, "--head", headPath, "--config", "/nonexistent/cfg.yaml"}, wantCode: 1},
 		{name: "missing base file", args: []string{"--base", "/nonexistent/base.json", "--head", headPath}, wantCode: 1},
 		{name: "unwritable verdict output", args: []string{"--base", basePath, "--head", headPath, "--verdict-output", "/nonexistent/dir/verdict.json"}, wantCode: 1},
+		{name: "unwritable evidence output", args: []string{"--base", basePath, "--head", headPath, "--evidence-output", "/nonexistent/dir/evidence.json"}, wantCode: 1},
 	}
 
 	for _, tc := range cases {
@@ -205,4 +207,93 @@ func readVerdictJSON(t *testing.T, path string) review.VerdictSummary {
 		t.Fatalf("Unmarshal VerdictSummary error: %v", err)
 	}
 	return summary
+}
+
+func TestCLIEvidenceOutputAndEmbedEvidence(t *testing.T) {
+	basePath := filepath.Join("..", "..", "testdata", "base.json")
+	headPath := filepath.Join("..", "..", "testdata", "head.json")
+
+	t.Run("without --embed-evidence omits evidence block while --evidence-output writes JSON", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		evidencePath := filepath.Join(tmpDir, "evidence.json")
+
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"--base", basePath, "--head", headPath, "--evidence-output", evidencePath}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("run() exit code = %d, stderr = %s", code, stderr.String())
+		}
+		if strings.Contains(stdout.String(), "<summary>Evidence (JSON)</summary>") {
+			t.Errorf("plain stdout unexpectedly contained evidence block:\n%s", stdout.String())
+		}
+
+		raw, err := os.ReadFile(evidencePath)
+		if err != nil {
+			t.Fatalf("ReadFile(%s) error: %v", evidencePath, err)
+		}
+		var pack review.EvidencePack
+		if err := json.Unmarshal(raw, &pack); err != nil {
+			t.Fatalf("Unmarshal evidence JSON error: %v\n%s", err, string(raw))
+		}
+		if pack.Version != 1 || pack.Verdict != "new_capabilities" {
+			t.Errorf("unexpected version/verdict: %+v", pack)
+		}
+		if len(pack.Modules) != 1 || pack.Modules[0].Path != "example.com/extdep" ||
+			pack.Modules[0].Change != review.ModuleUpdated ||
+			pack.Modules[0].BaseVersion != "v1.0.0" || pack.Modules[0].HeadVersion != "v1.1.0" {
+			t.Errorf("modules = %+v", pack.Modules)
+		}
+		if len(pack.Added) != 3 || pack.Added[0].Capability != "EXEC" {
+			t.Fatalf("added = %+v", pack.Added)
+		}
+		if !slices.Equal(pack.Added[0].NewFunctions, []string{"example.com/sampleapp.main"}) {
+			t.Errorf("added[0].NewFunctions = %v, want [example.com/sampleapp.main]", pack.Added[0].NewFunctions)
+		}
+	})
+
+	t.Run("--embed-evidence appends collapsed block to stdout and --output", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"--base", basePath, "--head", headPath, "--embed-evidence"}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("run(--embed-evidence stdout) exit code = %d, stderr = %s", code, stderr.String())
+		}
+		md := stdout.String()
+		for _, want := range []string{
+			"<details>",
+			"<summary>Evidence (JSON)</summary>",
+			"```json",
+			`"verdict": "new_capabilities"`,
+			`"new_functions": [`,
+			"</details>",
+		} {
+			if !strings.Contains(md, want) {
+				t.Errorf("stdout markdown missing %q:\n%s", want, md)
+			}
+		}
+
+		tmpDir := t.TempDir()
+		outPath := filepath.Join(tmpDir, "report-with-evidence.md")
+		evidencePath := filepath.Join(tmpDir, "evidence.json")
+		stdout.Reset()
+		stderr.Reset()
+		code = run([]string{
+			"--base", basePath,
+			"--head", headPath,
+			"--embed-evidence",
+			"--output", outPath,
+			"--evidence-output", evidencePath,
+		}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("run(--embed-evidence --output) exit code = %d, stderr = %s", code, stderr.String())
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("expected empty stdout when --output is set, got %q", stdout.String())
+		}
+		fileBytes, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatalf("ReadFile(%s) error: %v", outPath, err)
+		}
+		if string(fileBytes) != md {
+			t.Errorf("--output content differs from stdout content")
+		}
+	})
 }

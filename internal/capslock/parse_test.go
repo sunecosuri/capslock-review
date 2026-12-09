@@ -87,6 +87,32 @@ func TestParseFileHeadAndPureFixtures(t *testing.T) {
 	if !slices.Equal(envGrant.ViaPackages, []string{"example.com/extdep"}) {
 		t.Errorf("ENV ViaPackages = %v, want [example.com/extdep]", envGrant.ViaPackages)
 	}
+	if !slices.Equal(envGrant.Functions, []string{"example.com/sampleapp.main"}) {
+		t.Errorf("ENV Functions = %v, want [example.com/sampleapp.main]", envGrant.Functions)
+	}
+
+	execGrant, ok := head.Grants[capslock.GrantKey{
+		PackageDir: "example.com/sampleapp",
+		Capability: "EXEC",
+	}]
+	if !ok {
+		t.Fatal("missing (example.com/sampleapp, EXEC) grant")
+	}
+	if !slices.Equal(execGrant.Functions, []string{"example.com/sampleapp.main"}) {
+		t.Errorf("EXEC Functions = %v, want [example.com/sampleapp.main]", execGrant.Functions)
+	}
+
+	netGrant, ok := head.Grants[capslock.GrantKey{
+		PackageDir: "example.com/sampleapp",
+		Capability: "NETWORK",
+	}]
+	if !ok {
+		t.Fatal("missing (example.com/sampleapp, NETWORK) grant")
+	}
+	wantNetFuncs := []string{"example.com/sampleapp.fetchStatus", "example.com/sampleapp.main"}
+	if !slices.Equal(netGrant.Functions, wantNetFuncs) {
+		t.Errorf("NETWORK Functions = %v, want %v", netGrant.Functions, wantNetFuncs)
+	}
 
 	pure, err := capslock.ParseFile(filepath.Join("..", "..", "testdata", "pure.json"))
 	if err != nil {
@@ -135,6 +161,9 @@ func TestParseBytesToleratesSchemaEvolutionAndNumericSites(t *testing.T) {
 	site := grant.CallPaths[0].Steps[0].Site
 	if site == nil || site.Line != 42 || site.Column != 7 {
 		t.Errorf("numeric site = %+v, want line=42 column=7", site)
+	}
+	if !slices.Equal(grant.Functions, []string{"os/exec.Command"}) {
+		t.Errorf("fallback Functions = %v, want [os/exec.Command]", grant.Functions)
 	}
 }
 

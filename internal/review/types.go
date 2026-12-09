@@ -76,14 +76,18 @@ func (v Verdict) String() string {
 
 // CapabilityChange describes one added or removed (package, capability) grant.
 type CapabilityChange struct {
-	PackageDir  string
-	PackageName string
-	Capability  capslock.CapabilityName
-	Severity    Severity
-	Direct      bool
-	Transitive  bool
-	ViaPackages []string
-	CallPaths   []capslock.CallPath
+	PackageDir        string
+	PackageName       string
+	ModulePath        string
+	ModuleBaseVersion string
+	ModuleHeadVersion string
+	Capability        capslock.CapabilityName
+	Severity          Severity
+	Direct            bool
+	Transitive        bool
+	ViaPackages       []string
+	NewFunctions      []string
+	CallPaths         []capslock.CallPath
 }
 
 // ModuleDiffKind identifies how a Go module changed between base and head.

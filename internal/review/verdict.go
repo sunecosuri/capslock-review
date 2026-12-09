@@ -18,14 +18,9 @@ type VerdictSummary struct {
 
 // RenderVerdictJSON encodes report's verdict and counts as a single-line JSON object ending in a newline.
 func RenderVerdictJSON(report Report) ([]byte, error) {
-	var verdictStr string
-	switch report.Verdict {
-	case VerdictSafe:
-		verdictStr = "no_new_capabilities"
-	case VerdictReviewRequired:
-		verdictStr = "new_capabilities"
-	default:
-		return nil, fmt.Errorf("unknown verdict %d", report.Verdict)
+	verdictStr, err := verdictString(report.Verdict)
+	if err != nil {
+		return nil, err
 	}
 
 	summary := VerdictSummary{
@@ -43,4 +38,15 @@ func RenderVerdictJSON(report Report) ([]byte, error) {
 		return nil, fmt.Errorf("marshal verdict summary: %w", err)
 	}
 	return append(data, '\n'), nil
+}
+
+func verdictString(v Verdict) (string, error) {
+	switch v {
+	case VerdictSafe:
+		return "no_new_capabilities", nil
+	case VerdictReviewRequired:
+		return "new_capabilities", nil
+	default:
+		return "", fmt.Errorf("unknown verdict %d", v)
+	}
 }

@@ -3,6 +3,7 @@ package review
 import (
 	"cmp"
 	"slices"
+	"strings"
 
 	"github.com/sunecosuri/capslock-review/internal/capslock"
 )
@@ -26,7 +27,9 @@ func Analyze(base, head capslock.Snapshot, resolver SeverityResolver) Report {
 			report.IgnoredAdded++
 			continue
 		}
-		report.Added = append(report.Added, newCapabilityChange(key, grant, sev))
+		change := newCapabilityChange(key, grant, sev, base.Modules, head.Modules)
+		change.NewFunctions = diffFunctions(grant.Functions, base.Grants[key].Functions)
+		report.Added = append(report.Added, change)
 		report.CountsBySeverity[sev]++
 	}
 
@@ -39,7 +42,7 @@ func Analyze(base, head capslock.Snapshot, resolver SeverityResolver) Report {
 			report.IgnoredRemoved++
 			continue
 		}
-		report.Removed = append(report.Removed, newCapabilityChange(key, grant, sev))
+		report.Removed = append(report.Removed, newCapabilityChange(key, grant, sev, base.Modules, head.Modules))
 	}
 
 	if len(report.Added) == 0 {
@@ -62,7 +65,12 @@ func resolveSeverity(resolver SeverityResolver, cap capslock.CapabilityName) Sev
 	return resolver.SeverityFor(cap)
 }
 
-func newCapabilityChange(key capslock.GrantKey, grant capslock.Grant, sev Severity) CapabilityChange {
+func newCapabilityChange(
+	key capslock.GrantKey,
+	grant capslock.Grant,
+	sev Severity,
+	baseMods, headMods map[string]string,
+) CapabilityChange {
 	via := slices.Clone(grant.ViaPackages)
 	paths := make([]capslock.CallPath, len(grant.CallPaths))
 	for i, p := range grant.CallPaths {
@@ -84,16 +92,72 @@ func newCapabilityChange(key capslock.GrantKey, grant capslock.Grant, sev Severi
 			Steps:   steps,
 		}
 	}
+	modPath, modBaseVer, modHeadVer := resolveModule(key.PackageDir, baseMods, headMods)
 	return CapabilityChange{
-		PackageDir:  key.PackageDir,
-		PackageName: grant.PackageName,
-		Capability:  key.Capability,
-		Severity:    sev,
-		Direct:      grant.Direct,
-		Transitive:  grant.Transitive,
-		ViaPackages: via,
-		CallPaths:   paths,
+		PackageDir:        key.PackageDir,
+		PackageName:       grant.PackageName,
+		ModulePath:        modPath,
+		ModuleBaseVersion: modBaseVer,
+		ModuleHeadVersion: modHeadVer,
+		Capability:        key.Capability,
+		Severity:          sev,
+		Direct:            grant.Direct,
+		Transitive:        grant.Transitive,
+		ViaPackages:       via,
+		CallPaths:         paths,
 	}
+}
+
+func resolveModule(pkgDir string, baseMods, headMods map[string]string) (string, string, string) {
+	bestMod := ""
+	consider := func(mods map[string]string) {
+		for modPath := range mods {
+			if modPath == "" {
+				continue
+			}
+			if pkgDir == modPath || strings.HasPrefix(pkgDir, modPath+"/") {
+				if len(modPath) > len(bestMod) {
+					bestMod = modPath
+				}
+			}
+		}
+	}
+	consider(baseMods)
+	consider(headMods)
+	if bestMod == "" {
+		return "", "", ""
+	}
+	return bestMod, baseMods[bestMod], headMods[bestMod]
+}
+
+func diffFunctions(headFuncs, baseFuncs []string) []string {
+	if len(headFuncs) == 0 {
+		return nil
+	}
+	baseSet := make(map[string]struct{}, len(baseFuncs))
+	for _, fn := range baseFuncs {
+		if fn != "" {
+			baseSet[fn] = struct{}{}
+		}
+	}
+	diffSet := make(map[string]struct{}, len(headFuncs))
+	for _, fn := range headFuncs {
+		if fn == "" {
+			continue
+		}
+		if _, exists := baseSet[fn]; !exists {
+			diffSet[fn] = struct{}{}
+		}
+	}
+	if len(diffSet) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(diffSet))
+	for fn := range diffSet {
+		out = append(out, fn)
+	}
+	slices.Sort(out)
+	return out
 }
 
 func sortChanges(changes []CapabilityChange) {

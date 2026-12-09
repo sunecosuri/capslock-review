@@ -141,20 +141,49 @@ func ParseBytes(data []byte) (Snapshot, error) {
 		snap.Grants[key] = grant
 	}
 
-	for key, viaSet := range viaSets {
-		if len(viaSet) == 0 {
-			continue
+	for key, grant := range snap.Grants {
+		if viaSet := viaSets[key]; len(viaSet) > 0 {
+			grant.ViaPackages = make([]string, 0, len(viaSet))
+			for p := range viaSet {
+				grant.ViaPackages = append(grant.ViaPackages, p)
+			}
+			slices.Sort(grant.ViaPackages)
 		}
-		grant := snap.Grants[key]
-		grant.ViaPackages = make([]string, 0, len(viaSet))
-		for p := range viaSet {
-			grant.ViaPackages = append(grant.ViaPackages, p)
-		}
-		slices.Sort(grant.ViaPackages)
+		grant.Functions = extractGrantFunctions(key.PackageDir, grant.CallPaths)
 		snap.Grants[key] = grant
 	}
 
 	return snap, nil
+}
+
+func extractGrantFunctions(packageDir string, callPaths []CallPath) []string {
+	if len(callPaths) == 0 {
+		return nil
+	}
+	funcSet := make(map[string]struct{})
+	for _, cp := range callPaths {
+		for _, step := range cp.Steps {
+			if step.Package == packageDir && step.Name != "" {
+				funcSet[step.Name] = struct{}{}
+			}
+		}
+	}
+	if len(funcSet) == 0 {
+		for _, cp := range callPaths {
+			if len(cp.Steps) > 0 && cp.Steps[0].Name != "" {
+				funcSet[cp.Steps[0].Name] = struct{}{}
+			}
+		}
+	}
+	if len(funcSet) == 0 {
+		return nil
+	}
+	funcs := make([]string, 0, len(funcSet))
+	for fn := range funcSet {
+		funcs = append(funcs, fn)
+	}
+	slices.Sort(funcs)
+	return funcs
 }
 
 func normalizeWireCapability(entry wireCapabilityInfo) CapabilityName {

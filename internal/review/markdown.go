@@ -13,14 +13,64 @@ import (
 const MaxCommentRunes = 64000
 
 const (
-	maxCellRunes     = 512
-	maxCallPathRunes = 1024
-	truncationNotice = "\n> ⚠️ **Report truncated** to stay within GitHub's PR comment size limit. Some rows or call path details were omitted.\n"
+	maxCellRunes         = 512
+	maxCallPathRunes     = 1024
+	truncationNotice     = "\n> ⚠️ **Report truncated** to stay within GitHub's PR comment size limit. Some rows or call path details were omitted.\n"
+	evidenceOmissionNote = "Evidence JSON omitted because it would exceed the PR comment size limit. Use --evidence-output to write the evidence pack to a file."
 )
+
+var evidenceCallPathCaps = []int{MaxEvidenceCallPathsPerGrant, 5, 2, 1, 0}
 
 // RenderMarkdown formats a Report as GitHub-flavored Markdown within MaxCommentRunes.
 func RenderMarkdown(report Report) string {
 	return renderMarkdownWithLimit(report, MaxCommentRunes)
+}
+
+// RenderMarkdownWithEvidence formats a Report with a collapsed JSON evidence block appended at the end,
+// degrading embedded call paths or omitting the JSON if needed to stay within MaxCommentRunes.
+func RenderMarkdownWithEvidence(report Report) (string, error) {
+	return renderMarkdownWithEvidenceAndLimit(report, MaxCommentRunes)
+}
+
+func renderMarkdownWithEvidenceAndLimit(report Report, maxRunes int) (string, error) {
+	body := renderMarkdownWithLimit(report, maxRunes)
+
+	for _, capPaths := range evidenceCallPathCaps {
+		evidenceJSON, err := renderEvidenceJSONWithMaxPaths(report, capPaths)
+		if err != nil {
+			return "", err
+		}
+		block := formatEvidenceDetailsBlock(string(evidenceJSON))
+		combined := joinBodyAndEvidence(body, block)
+		if utf8.RuneCountInString(combined) <= maxRunes {
+			return combined, nil
+		}
+	}
+
+	omissionBlock := formatEvidenceOmissionBlock()
+	omissionRunes := utf8.RuneCountInString(omissionBlock)
+	bodyBudget := maxRunes - omissionRunes - len("\n\n")
+	if bodyBudget <= 0 {
+		return omissionBlock, nil
+	}
+	reducedBody := renderMarkdownWithLimit(report, bodyBudget)
+	return joinBodyAndEvidence(reducedBody, omissionBlock), nil
+}
+
+func formatEvidenceDetailsBlock(jsonText string) string {
+	return "<details>\n<summary>Evidence (JSON)</summary>\n\n```json\n" + jsonText + "```\n\n</details>\n"
+}
+
+func formatEvidenceOmissionBlock() string {
+	return "<details>\n<summary>Evidence (JSON)</summary>\n\n" + evidenceOmissionNote + "\n\n</details>\n"
+}
+
+func joinBodyAndEvidence(body, block string) string {
+	trimmed := strings.TrimRight(body, "\n")
+	if trimmed == "" {
+		return block
+	}
+	return trimmed + "\n\n" + block
 }
 
 func renderMarkdownWithLimit(report Report, maxRunes int) string {
