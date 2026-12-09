@@ -202,17 +202,15 @@ jobs:
       github.event.pull_request.user.login == 'renovate[bot]'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout base revision
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: base
-
       - name: Checkout head revision
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
           path: head
+
+      - name: Create base worktree
+        working-directory: head
+        run: git worktree add --detach ../base HEAD^1
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -230,6 +228,11 @@ jobs:
           working-directory: .
           label-on-new-capabilities: "capslock-review"
 ```
+
+Note on checkout refs:
+
+- On `pull_request`, omitting `ref` checks out the PR merge commit (`refs/pull/<number>/merge`), so `HEAD^1` is the base branch at merge time and the diff excludes unrelated commits merged to the base branch after the PR opened. On `pull_request_target`, `actions/checkout` defaults to the base branch instead, so set `ref: refs/pull/${{ github.event.pull_request.number }}/merge` explicitly.
+- Pull requests with merge conflicts have no `refs/pull/<number>/merge` ref, so `actions/checkout` fails until conflicts are resolved.
 
 ### Pull request labeling and permissions
 
@@ -290,17 +293,15 @@ jobs:
       github.event.pull_request.user.login == 'renovate[bot]'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout base revision
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: base
-
       - name: Checkout head revision
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
           path: head
+
+      - name: Create base worktree
+        working-directory: head
+        run: git worktree add --detach ../base HEAD^1
 
       - name: Set up Go
         uses: actions/setup-go@v5

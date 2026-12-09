@@ -26,17 +26,15 @@ jobs:
       - name: Checkout action repository
         uses: actions/checkout@v4
 
-      - name: Checkout base revision
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: base
-
       - name: Checkout head revision
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
           path: head
+
+      - name: Create base worktree
+        working-directory: head
+        run: git worktree add --detach ../base HEAD^1
 
       - name: Set up Go
         uses: actions/setup-go@v5
