@@ -1,0 +1,151 @@
+name: Capslock Review
+description: Compare Google capslock capability snapshots between base and head checkouts and post a sticky PR comment.
+
+inputs:
+  base-path:
+    description: Path to the checked-out base revision.
+    required: false
+    default: base
+  head-path:
+    description: Path to the checked-out head revision.
+    required: false
+    default: head
+  working-directory:
+    description: Target Go module directory relative to base-path and head-path for monorepo support.
+    required: false
+    default: "."
+  config:
+    description: Path to .capslock-review.yaml (absolute, or relative to head-path or working-directory). Defaults to .capslock-review.yaml in working-directory or head-path when present.
+    required: false
+    default: ""
+  packages:
+    description: Package pattern passed to capslock -packages.
+    required: false
+    default: "./..."
+  comment-header:
+    description: Sticky comment header used by marocchino/sticky-pull-request-comment to update comments idempotently.
+    required: false
+    default: capslock-review
+  github-token:
+    description: GitHub token used to post or update the pull request comment.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  report-path:
+    description: Path to the generated Markdown report file.
+    value: ${{ steps.generate-report.outputs.report-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run capslock and generate review report
+      id: generate-report
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_BASE_PATH: ${{ inputs.base-path }}
+        INPUT_HEAD_PATH: ${{ inputs.head-path }}
+        INPUT_WORKING_DIR: ${{ inputs.working-directory }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+
+        export PATH="$(go env GOPATH)/bin:${PATH}"
+
+        if ! command -v capslock >/dev/null 2>&1; then
+          echo "::error::capslock binary not found on PATH. Install it in your workflow first (e.g. go install github.com/google/capslock/cmd/capslock@v0.3.4)."
+          exit 1
+        fi
+
+        capslock_review_bin="$(command -v capslock-review || true)"
+        if [ -z "$capslock_review_bin" ]; then
+          capslock_review_bin="${RUNNER_TEMP}/capslock-review-bin/capslock-review"
+          mkdir -p "$(dirname "$capslock_review_bin")"
+          (
+            cd "$ACTION_PATH"
+            go build -o "$capslock_review_bin" ./cmd/capslock-review
+          )
+        fi
+
+        resolve_target_dir() {
+          local root="${1%/}"
+          local subdir="${2#./}"
+          subdir="${subdir%/}"
+          if [ -z "$subdir" ] || [ "$subdir" = "." ]; then
+            printf '%s\n' "$root"
+          else
+            printf '%s/%s\n' "$root" "$subdir"
+          fi
+        }
+
+        to_abs_existing_file() {
+          local file="$1"
+          (
+            cd "$(dirname "$file")"
+            printf '%s/%s\n' "$(pwd -P)" "$(basename "$file")"
+          )
+        }
+
+        base_dir="$(resolve_target_dir "$INPUT_BASE_PATH" "$INPUT_WORKING_DIR")"
+        head_dir="$(resolve_target_dir "$INPUT_HEAD_PATH" "$INPUT_WORKING_DIR")"
+
+        if [ ! -d "$base_dir" ]; then
+          echo "::error::Base target directory does not exist: $base_dir"
+          exit 1
+        fi
+        if [ ! -d "$head_dir" ]; then
+          echo "::error::Head target directory does not exist: $head_dir"
+          exit 1
+        fi
+
+        work_dir="${RUNNER_TEMP}/capslock-review"
+        mkdir -p "$work_dir"
+        base_json="${work_dir}/base.json"
+        head_json="${work_dir}/head.json"
+        report_md="${work_dir}/report.md"
+
+        (
+          cd "$base_dir"
+          capslock -packages="$INPUT_PACKAGES" -output=json > "$base_json"
+        )
+        (
+          cd "$head_dir"
+          capslock -packages="$INPUT_PACKAGES" -output=json > "$head_json"
+        )
+
+        review_args=(--base "$base_json" --head "$head_json" --output "$report_md")
+        if [ -n "$INPUT_CONFIG" ]; then
+          if [[ "$INPUT_CONFIG" == /* ]]; then
+            config_path="$INPUT_CONFIG"
+          elif [ -f "${INPUT_HEAD_PATH%/}/${INPUT_CONFIG#./}" ]; then
+            config_path="$(to_abs_existing_file "${INPUT_HEAD_PATH%/}/${INPUT_CONFIG#./}")"
+          elif [ -f "${head_dir%/}/${INPUT_CONFIG#./}" ]; then
+            config_path="$(to_abs_existing_file "${head_dir%/}/${INPUT_CONFIG#./}")"
+          else
+            # Let capslock-review report the missing explicit config path.
+            config_path="$(cd "$INPUT_HEAD_PATH" && pwd -P)/${INPUT_CONFIG#./}"
+          fi
+          review_args+=(--config "$config_path")
+        elif [ -f "${head_dir%/}/.capslock-review.yaml" ]; then
+          review_args+=(--config "$(to_abs_existing_file "${head_dir%/}/.capslock-review.yaml")")
+        elif [ -f "${INPUT_HEAD_PATH%/}/.capslock-review.yaml" ]; then
+          review_args+=(--config "$(to_abs_existing_file "${INPUT_HEAD_PATH%/}/.capslock-review.yaml")")
+        fi
+
+        # Run in work_dir so an omitted --config never reads an unrelated workspace config file.
+        (
+          cd "$work_dir"
+          "$capslock_review_bin" "${review_args[@]}"
+        )
+
+        printf 'report-path=%s\n' "$report_md" >> "$GITHUB_OUTPUT"
+
+    - name: Post or update PR comment
+      if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+      uses: marocchino/sticky-pull-request-comment@v3
+      with:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        header: ${{ inputs.comment-header }}
+        path: ${{ steps.generate-report.outputs.report-path }}

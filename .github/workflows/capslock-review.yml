@@ -1,0 +1,60 @@
+name: Capslock Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "**/go.mod"
+      - "**/go.sum"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  capslock-review:
+    name: Analyze capability diff
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' ||
+      github.event.pull_request.user.login == 'renovate[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      # Self-hosting steps (checkout action repo + pre-build binary).
+      # External repositories should omit these two steps and reference
+      # `uses: sunecosuri/capslock-review@v1` directly after installing capslock.
+      - name: Checkout action repository
+        uses: actions/checkout@v4
+
+      - name: Checkout base revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Checkout head revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: head/go.mod
+
+      - name: Install capslock
+        run: go install github.com/google/capslock/cmd/capslock@v0.3.4
+
+      - name: Build capslock-review
+        run: |
+          mkdir -p "${{ runner.temp }}/bin"
+          go build -o "${{ runner.temp }}/bin/capslock-review" ./cmd/capslock-review
+          echo "${{ runner.temp }}/bin" >> "$GITHUB_PATH"
+
+      - name: Run capslock-review
+        uses: ./
+        with:
+          base-path: base
+          head-path: head
+          working-directory: .
+          # config: .capslock-review.yaml

@@ -1,0 +1,232 @@
+# capslock-review
+
+`capslock-review` compares Google [`capslock`](https://github.com/google/capslock) JSON capability reports between a base revision and a head revision, scores added and removed capabilities against `.capslock-review.yaml`, and renders a Markdown report for pull request comments.
+
+The Go binary reads local files only and contains no GitHub API client. A companion GitHub Composite Action (`action.yml`) and sample workflow (`.github/workflows/capslock-review.yml`) handle checkouts, running `capslock`, and posting sticky pull request comments via `marocchino/sticky-pull-request-comment`.
+
+## Run locally
+
+Install `capslock` and `capslock-review`:
+
+```bash
+go install github.com/google/capslock/cmd/capslock@v0.3.4
+go install github.com/sunecosuri/capslock-review/cmd/capslock-review@latest
+```
+
+To build from a local checkout instead, run:
+
+```bash
+go build -o capslock-review ./cmd/capslock-review
+```
+
+Generate `capslock` JSON snapshots for the base and head revisions, then compare them:
+
+```bash
+capslock -packages=./... -output=json > base.json
+# Switch to the updated dependency revision, then run:
+capslock -packages=./... -output=json > head.json
+
+capslock-review --base base.json --head head.json
+```
+
+### CLI flags and exit codes
+
+| Flag | Required | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--base` | Yes | `""` | Path to the base `capslock -output=json` file. |
+| `--head` | Yes | `""` | Path to the head `capslock -output=json` file. |
+| `--config` | No | `.capslock-review.yaml` | Path to the policy file. If omitted and `.capslock-review.yaml` is absent in the working directory, built-in defaults apply. If passed explicitly and missing, the command exits with code `1`. |
+| `--output` | No | stdout | File path where the Markdown report is written. |
+
+Exit codes:
+
+- `0`: Report generated (both safe and new-capability verdicts exit `0`).
+- `1`: Failed to read or parse config, input JSON, or output file.
+- `2`: Invalid flags, unexpected positional arguments, or missing `--base` or `--head`.
+
+## Configure `.capslock-review.yaml`
+
+`capslock-review` decodes `.capslock-review.yaml` strictly and rejects unknown fields or multiple YAML documents.
+
+### Schema
+
+| Field | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `version` | integer | `1` | Schema version. Only `1` is supported. |
+| `default_severity` | string | `medium` | Fallback severity for capabilities not listed in `capabilities` or built-in defaults. Allowed values are `high`, `medium`, `low`, and `ignore`. |
+| `capabilities` | map of string to string | `{}` | Per-capability severity overrides. Keys accept short names (`EXEC`, `MODIFY_SYSTEM_STATE/ENV`) or legacy `CAPABILITY_*` names (`CAPABILITY_EXEC`). |
+
+Built-in default severities:
+
+| Severity | Capabilities |
+| :--- | :--- |
+| `high` | `ARBITRARY_EXECUTION`, `EXEC`, `UNSAFE_POINTER`, `CGO`, `SYSTEM_CALLS`, `NETWORK`, `FILES` |
+| `medium` | `OPERATING_SYSTEM`, `MODIFY_SYSTEM_STATE`, `READ_SYSTEM_STATE`, `RUNTIME`, `REFLECT` |
+| `low` | `UNANALYZED` |
+
+Severity lookup checks keys in four steps:
+
+1. Exact normalized capability name in `capabilities` (for example, `MODIFY_SYSTEM_STATE/ENV`).
+2. Exact normalized capability name in built-in defaults.
+3. Parent prefix before `/` (for example, `MODIFY_SYSTEM_STATE`) in `capabilities`, then in built-in defaults.
+4. `default_severity`.
+
+Capabilities assigned `ignore` do not appear in the added or removed tables and do not trigger a new-capabilities warning. The summary still reports how many grants were ignored.
+
+### Example `.capslock-review.yaml`
+
+```yaml
+version: 1
+default_severity: medium
+capabilities:
+  UNANALYZED: ignore
+  REFLECT: high
+  MODIFY_SYSTEM_STATE/ENV: high
+  FILES: medium
+```
+
+## Set up GitHub Actions
+
+### Responsibility split between workflow and action
+
+`action.yml` and `.github/workflows/capslock-review.yml` split responsibilities cleanly:
+
+- **Caller workflow (`.github/workflows/capslock-review.yml`)** owns triggers (`pull_request` on `**/go.mod` and `**/go.sum`), bot filtering (`dependabot[bot]` and `renovate[bot]`), `GITHUB_TOKEN` permissions, checking out the `base` and `head` commits, setting up Go, and installing `capslock`. Keeping `actions/checkout` in the workflow lets repositories configure custom fetch depths, private submodules, or sparse checkouts.
+- **Composite Action (`action.yml`)** checks out nothing itself. It validates the target directories, builds `capslock-review` from the action checkout when not already on `PATH`, runs `capslock` in both the base and head directories, runs `capslock-review`, and posts or updates the pull request comment with `marocchino/sticky-pull-request-comment@v3`.
+
+### Workflow example
+
+Copy `.github/workflows/capslock-review.yml` into your repository, remove the self-hosting `Checkout action repository` and `Build capslock-review` steps, and point the action step at `sunecosuri/capslock-review@v1`:
+
+```yaml
+name: Capslock Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "**/go.mod"
+      - "**/go.sum"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  capslock-review:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' ||
+      github.event.pull_request.user.login == 'renovate[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout base revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Checkout head revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: head/go.mod
+
+      - name: Install capslock
+        run: go install github.com/google/capslock/cmd/capslock@v0.3.4
+
+      - name: Run capslock-review
+        uses: sunecosuri/capslock-review@v1
+        with:
+          base-path: base
+          head-path: head
+          working-directory: .
+```
+
+GitHub treats `dependabot[bot]` `pull_request` events as untrusted and downgrades `GITHUB_TOKEN` to read-only even when `pull-requests: write` is set. For Renovate pull requests pushed to branches in the same repository, `pull-requests: write` works directly. For Dependabot pull requests, either upload the generated `report-path` artifact from `pull_request` and post the sticky comment from a `workflow_run` workflow, or review your repository's `pull_request_target` security policy before enabling write tokens.
+
+### Monorepo usage
+
+Set `working-directory` to the module directory relative to `base-path` and `head-path`. Set a distinct `comment-header` per module when multiple jobs comment on the same pull request:
+
+```yaml
+- name: Run capslock-review for services/api
+  uses: sunecosuri/capslock-review@v1
+  with:
+    base-path: base
+    head-path: head
+    working-directory: services/api
+    config: services/api/.capslock-review.yaml
+    comment-header: capslock-review-api
+```
+
+When `config` is omitted, `action.yml` checks `<head-path>/<working-directory>/.capslock-review.yaml` first and `<head-path>/.capslock-review.yaml` second, then falls back to built-in defaults.
+
+### Action inputs and outputs
+
+| Input | Required | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `base-path` | No | `base` | Path to the checked-out base revision. |
+| `head-path` | No | `head` | Path to the checked-out head revision. |
+| `working-directory` | No | `.` | Go module directory relative to `base-path` and `head-path`. |
+| `config` | No | `""` | Path to `.capslock-review.yaml` (absolute, or relative to `head-path` or working directory). |
+| `packages` | No | `./...` | Package pattern passed to `capslock -packages`. |
+| `comment-header` | No | `capslock-review` | Sticky comment identifier passed to `marocchino/sticky-pull-request-comment`. |
+| `github-token` | No | `${{ github.token }}` | Token passed to `marocchino/sticky-pull-request-comment`. |
+
+| Output | Description |
+| :--- | :--- |
+| `report-path` | Path to the generated Markdown report file. |
+
+## PR comment preview
+
+The example below was generated directly from the repository fixtures with:
+
+```bash
+go run ./cmd/capslock-review --base testdata/base.json --head testdata/head.json
+```
+
+````markdown
+## ⚠️ New capabilities detected
+
+Detected **3** new capability grant(s) (2 high, 1 medium, 0 low).
+
+### Module changes
+
+- `example.com/extdep`: `v1.0.0` -> `v1.1.0`
+
+### Added capabilities
+
+| Severity | Capability | Package | Relation | Via |
+| :--- | :--- | :--- | :--- | :--- |
+| 🔴 **HIGH** | **`EXEC`** | `example.com/sampleapp` | transitive | `example.com/extdep` |
+| 🔴 **HIGH** | **`UNSAFE_POINTER`** | `example.com/sampleapp` | transitive | `example.com/extdep` |
+| 🟡 MEDIUM | `MODIFY_SYSTEM_STATE/ENV` | `example.com/sampleapp` | transitive | `example.com/extdep` |
+
+### Call path details
+
+<details>
+<summary><code>example.com/sampleapp</code> — <code>EXEC</code> (HIGH, 1 call path(s))</summary>
+
+1. `example.com/sampleapp.main` -> `example.com/extdep.RunCmd` (`main.go:25:22`) -> `os/exec.Command` (`dep.go:15:21`)
+
+</details>
+
+<details>
+<summary><code>example.com/sampleapp</code> — <code>UNSAFE_POINTER</code> (HIGH, 1 call path(s))</summary>
+
+1. `example.com/sampleapp.main` -> `example.com/extdep.DerefByte` (`main.go:27:22`)
+
+</details>
+
+<details>
+<summary><code>example.com/sampleapp</code> — <code>MODIFY_SYSTEM_STATE/ENV</code> (MEDIUM, 1 call path(s))</summary>
+
+1. `example.com/sampleapp.main` -> `example.com/extdep.RunCmd` (`main.go:25:22`) -> `os.Setenv` (`dep.go:14:15`)
+
+</details>
+````
