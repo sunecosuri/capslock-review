@@ -570,3 +570,44 @@ func TestNewPathsToExistingCapabilities(t *testing.T) {
 		}
 	})
 }
+
+func TestDiffModuleReplacesAndRendering(t *testing.T) {
+	base := []review.ModuleReplace{
+		{OldPath: "example.com/unchanged", NewPath: "./same"},
+		{OldPath: "example.com/removed", OldVersion: "v1.0.0", NewPath: "./gone"},
+		{OldPath: "example.com/p2p", NewPath: "./old"},
+		{OldPath: "example.com/v2v", OldVersion: "v1.0.0", NewPath: "example.com/fork", NewVersion: "v1.0.1"},
+		{OldPath: "example.com/v2p", NewPath: "example.com/fork", NewVersion: "v1.2.0"},
+	}
+	head := []review.ModuleReplace{
+		{OldPath: "example.com/unchanged", NewPath: "./same"},
+		{OldPath: "example.com/added", NewPath: "./local-path"},
+		{OldPath: "example.com/p2p", NewPath: "./new"},
+		{OldPath: "example.com/v2v", OldVersion: "v1.0.0", NewPath: "example.com/fork", NewVersion: "v1.0.2"},
+		{OldPath: "example.com/v2p", NewPath: "../local-v2p"},
+	}
+
+	diffs := review.DiffModuleReplaces(base, head)
+	if len(diffs) != 5 {
+		t.Fatalf("DiffModuleReplaces len = %d, want 5: %+v", len(diffs), diffs)
+	}
+
+	// Verify Module changes section still renders when ModuleDiffs is empty (module versions unchanged).
+	snap := loadFixture(t, "pure.json")
+	report := review.Analyze(snap, snap, config.Default())
+	report.ModuleReplaces = diffs
+
+	md := review.RenderMarkdown(report)
+	for _, want := range []string{
+		"### Module changes",
+		"`example.com/added` (replace added): `=> ./local-path`",
+		"`example.com/p2p` (replace changed): `./old` -> `./new`",
+		"`example.com/removed v1.0.0` (replace removed): `=> ./gone`",
+		"`example.com/v2p` (replace changed): `example.com/fork v1.2.0` -> `../local-v2p`",
+		"`example.com/v2v v1.0.0` (replace changed): `example.com/fork v1.0.1` -> `example.com/fork v1.0.2`",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown missing %q:\n%s", want, md)
+		}
+	}
+}

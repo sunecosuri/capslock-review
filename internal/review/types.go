@@ -108,6 +108,34 @@ type ModuleDiff struct {
 	HeadVersion string
 }
 
+// ModuleReplace represents one replace directive from a go.mod file.
+type ModuleReplace struct {
+	OldPath    string
+	OldVersion string
+	NewPath    string
+	NewVersion string
+}
+
+// ModuleReplaceDiffKind identifies how a go.mod replace directive changed between base and head.
+type ModuleReplaceDiffKind string
+
+const (
+	ModuleReplaceAdded   ModuleReplaceDiffKind = "added"
+	ModuleReplaceRemoved ModuleReplaceDiffKind = "removed"
+	ModuleReplaceChanged ModuleReplaceDiffKind = "changed"
+)
+
+// ModuleReplaceDiff records an added, removed, or changed go.mod replace directive.
+type ModuleReplaceDiff struct {
+	OldPath        string
+	OldVersion     string
+	Kind           ModuleReplaceDiffKind
+	BaseNewPath    string
+	BaseNewVersion string
+	HeadNewPath    string
+	HeadNewVersion string
+}
+
 // Report holds the complete diff analysis and risk evaluation result.
 type Report struct {
 	Verdict          Verdict
@@ -118,5 +146,6 @@ type Report struct {
 	IgnoredNewPaths  int
 	IgnoredRemoved   int
 	ModuleDiffs      []ModuleDiff
+	ModuleReplaces   []ModuleReplaceDiff
 	CountsBySeverity map[Severity]int
 }

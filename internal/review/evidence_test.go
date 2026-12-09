@@ -481,6 +481,36 @@ func TestRenderMarkdownWithEvidenceSmallAndDegradation(t *testing.T) {
 			t.Errorf("unexpected evidence new_paths[0]: %+v", np)
 		}
 	})
+
+	t.Run("evidence pack includes top-level module_replaces without altering modules enum", func(t *testing.T) {
+		base := loadFixture(t, "base.json")
+		head := loadFixture(t, "head.json")
+		report := review.Analyze(base, head, config.Default())
+		report.ModuleReplaces = review.DiffModuleReplaces(
+			[]review.ModuleReplace{{OldPath: "example.com/extdep", NewPath: "./old"}},
+			[]review.ModuleReplace{{OldPath: "example.com/extdep", NewPath: "./new"}},
+		)
+
+		raw, err := review.RenderEvidenceJSON(report)
+		if err != nil {
+			t.Fatalf("RenderEvidenceJSON error: %v", err)
+		}
+		var pack review.EvidencePack
+		if err := json.Unmarshal(raw, &pack); err != nil {
+			t.Fatalf("Unmarshal error: %v", err)
+		}
+		if len(pack.Modules) != 1 || pack.Modules[0].Change != review.ModuleUpdated {
+			t.Errorf("modules altered: %+v", pack.Modules)
+		}
+		if len(pack.ModuleReplaces) != 1 {
+			t.Fatalf("module_replaces len = %d, want 1", len(pack.ModuleReplaces))
+		}
+		mr := pack.ModuleReplaces[0]
+		if mr.OldPath != "example.com/extdep" || mr.Change != review.ModuleReplaceChanged ||
+			mr.BaseNewPath != "./old" || mr.HeadNewPath != "./new" {
+			t.Errorf("unexpected module_replaces[0]: %+v", mr)
+		}
+	})
 }
 
 func buildLargePathReport(grantCount, pathsPerGrant int) review.Report {

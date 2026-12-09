@@ -141,6 +141,12 @@ runs:
         )
 
         shared_args=(--base "$base_json" --head "$head_json")
+        if [ -f "${base_dir%/}/go.mod" ] && [ -f "${head_dir%/}/go.mod" ]; then
+          shared_args+=(
+            --base-go-mod "$(to_abs_existing_file "${base_dir%/}/go.mod")"
+            --head-go-mod "$(to_abs_existing_file "${head_dir%/}/go.mod")"
+          )
+        fi
         if [ -n "$INPUT_CONFIG" ]; then
           if [[ "$INPUT_CONFIG" == /* ]]; then
             config_path="$INPUT_CONFIG"

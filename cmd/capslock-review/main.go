@@ -8,6 +8,7 @@ import (
 
 	"github.com/sunecosuri/capslock-review/internal/capslock"
 	"github.com/sunecosuri/capslock-review/internal/config"
+	"github.com/sunecosuri/capslock-review/internal/gomod"
 	"github.com/sunecosuri/capslock-review/internal/review"
 )
 
@@ -22,6 +23,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var (
 		basePath           string
 		headPath           string
+		baseGoModPath      string
+		headGoModPath      string
 		configPath         string
 		outputPath         string
 		verdictOutputPath  string
@@ -30,6 +33,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	)
 	fs.StringVar(&basePath, "base", "", "path to base capslock -output=json file (required)")
 	fs.StringVar(&headPath, "head", "", "path to head capslock -output=json file (required)")
+	fs.StringVar(&baseGoModPath, "base-go-mod", "", "path to base go.mod file for replace directive diffs (optional, requires --head-go-mod)")
+	fs.StringVar(&headGoModPath, "head-go-mod", "", "path to head go.mod file for replace directive diffs (optional, requires --base-go-mod)")
 	fs.StringVar(&configPath, "config", "", "path to .capslock-review.yaml config file (optional)")
 	fs.StringVar(&outputPath, "output", "", "path to write Markdown output instead of stdout (optional)")
 	fs.StringVar(&verdictOutputPath, "verdict-output", "", "path to write verdict summary JSON (optional)")
@@ -46,6 +51,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if basePath == "" || headPath == "" {
 		fmt.Fprintln(stderr, "both --base and --head flags are required")
+		fs.Usage()
+		return 2
+	}
+	if (baseGoModPath == "") != (headGoModPath == "") {
+		fmt.Fprintln(stderr, "both --base-go-mod and --head-go-mod must be provided together")
 		fs.Usage()
 		return 2
 	}
@@ -67,7 +77,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	var baseReplaces, headReplaces []review.ModuleReplace
+	if baseGoModPath != "" {
+		baseReplaces, err = gomod.ParseReplacesFile(baseGoModPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "error loading base go.mod: %v\n", err)
+			return 1
+		}
+		headReplaces, err = gomod.ParseReplacesFile(headGoModPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "error loading head go.mod: %v\n", err)
+			return 1
+		}
+	}
+
 	report := review.Analyze(baseSnap, headSnap, cfg)
+	if baseGoModPath != "" {
+		report.ModuleReplaces = review.DiffModuleReplaces(baseReplaces, headReplaces)
+	}
 	var markdown string
 	if embedEvidence {
 		markdown, err = review.RenderMarkdownWithEvidence(report)

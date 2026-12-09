@@ -252,3 +252,78 @@ func diffModules(baseMods, headMods map[string]string) []ModuleDiff {
 	})
 	return diffs
 }
+
+type replaceKey struct {
+	oldPath    string
+	oldVersion string
+}
+
+type replaceTarget struct {
+	newPath    string
+	newVersion string
+}
+
+// DiffModuleReplaces compares base and head go.mod replace directives and returns sorted diffs.
+func DiffModuleReplaces(baseReplaces, headReplaces []ModuleReplace) []ModuleReplaceDiff {
+	baseMap := indexModuleReplaces(baseReplaces)
+	headMap := indexModuleReplaces(headReplaces)
+
+	var diffs []ModuleReplaceDiff
+	for key, headTarget := range headMap {
+		baseTarget, ok := baseMap[key]
+		if !ok {
+			diffs = append(diffs, ModuleReplaceDiff{
+				OldPath:        key.oldPath,
+				OldVersion:     key.oldVersion,
+				Kind:           ModuleReplaceAdded,
+				HeadNewPath:    headTarget.newPath,
+				HeadNewVersion: headTarget.newVersion,
+			})
+			continue
+		}
+		if baseTarget != headTarget {
+			diffs = append(diffs, ModuleReplaceDiff{
+				OldPath:        key.oldPath,
+				OldVersion:     key.oldVersion,
+				Kind:           ModuleReplaceChanged,
+				BaseNewPath:    baseTarget.newPath,
+				BaseNewVersion: baseTarget.newVersion,
+				HeadNewPath:    headTarget.newPath,
+				HeadNewVersion: headTarget.newVersion,
+			})
+		}
+	}
+	for key, baseTarget := range baseMap {
+		if _, ok := headMap[key]; !ok {
+			diffs = append(diffs, ModuleReplaceDiff{
+				OldPath:        key.oldPath,
+				OldVersion:     key.oldVersion,
+				Kind:           ModuleReplaceRemoved,
+				BaseNewPath:    baseTarget.newPath,
+				BaseNewVersion: baseTarget.newVersion,
+			})
+		}
+	}
+
+	slices.SortFunc(diffs, func(a, b ModuleReplaceDiff) int {
+		if c := cmp.Compare(a.OldPath, b.OldPath); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.OldVersion, b.OldVersion)
+	})
+	return diffs
+}
+
+func indexModuleReplaces(replaces []ModuleReplace) map[replaceKey]replaceTarget {
+	out := make(map[replaceKey]replaceTarget, len(replaces))
+	for _, r := range replaces {
+		if r.OldPath == "" {
+			continue
+		}
+		out[replaceKey{oldPath: r.OldPath, oldVersion: r.OldVersion}] = replaceTarget{
+			newPath:    r.NewPath,
+			newVersion: r.NewVersion,
+		}
+	}
+	return out
+}

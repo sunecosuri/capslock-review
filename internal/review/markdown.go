@@ -75,7 +75,7 @@ func joinBodyAndEvidence(body, block string) string {
 
 func renderMarkdownWithLimit(report Report, maxRunes int) string {
 	summaryBlock := renderSummary(report)
-	moduleHeader, moduleLines := renderModuleSection(report.ModuleDiffs)
+	moduleHeader, moduleLines := renderModuleSection(report.ModuleDiffs, report.ModuleReplaces)
 	addedHeader, addedRows := renderCapabilityTable("Added capabilities", "Via", report.Added)
 	newPathsHeader, newPathsRows := renderCapabilityTable("New paths to existing capabilities", "New via", report.NewPaths)
 	removedHeader, removedRows := renderCapabilityTable("Removed capabilities", "Via", report.Removed)
@@ -296,12 +296,12 @@ func renderSummary(report Report) string {
 	return b.String()
 }
 
-func renderModuleSection(diffs []ModuleDiff) (string, []string) {
-	if len(diffs) == 0 {
+func renderModuleSection(diffs []ModuleDiff, replaces []ModuleReplaceDiff) (string, []string) {
+	if len(diffs) == 0 && len(replaces) == 0 {
 		return "", nil
 	}
 	header := "### Module changes\n\n"
-	lines := make([]string, 0, len(diffs))
+	lines := make([]string, 0, len(diffs)+len(replaces))
 	for _, d := range diffs {
 		path := escapeInlineCode(truncateRunes(d.Path, maxCellRunes))
 		switch d.Kind {
@@ -313,7 +313,29 @@ func renderModuleSection(diffs []ModuleDiff) (string, []string) {
 			lines = append(lines, fmt.Sprintf("- %s: removed `%s`\n", path, escapeCodeText(d.BaseVersion)))
 		}
 	}
+	for _, r := range replaces {
+		oldSpec := escapeInlineCode(truncateRunes(formatReplaceSpec(r.OldPath, r.OldVersion), maxCellRunes))
+		switch r.Kind {
+		case ModuleReplaceAdded:
+			headTarget := escapeCodeText(truncateRunes(formatReplaceSpec(r.HeadNewPath, r.HeadNewVersion), maxCellRunes))
+			lines = append(lines, fmt.Sprintf("- %s (replace added): `=> %s`\n", oldSpec, headTarget))
+		case ModuleReplaceRemoved:
+			baseTarget := escapeCodeText(truncateRunes(formatReplaceSpec(r.BaseNewPath, r.BaseNewVersion), maxCellRunes))
+			lines = append(lines, fmt.Sprintf("- %s (replace removed): `=> %s`\n", oldSpec, baseTarget))
+		case ModuleReplaceChanged:
+			baseTarget := escapeInlineCode(truncateRunes(formatReplaceSpec(r.BaseNewPath, r.BaseNewVersion), maxCellRunes))
+			headTarget := escapeInlineCode(truncateRunes(formatReplaceSpec(r.HeadNewPath, r.HeadNewVersion), maxCellRunes))
+			lines = append(lines, fmt.Sprintf("- %s (replace changed): %s -> %s\n", oldSpec, baseTarget, headTarget))
+		}
+	}
 	return header, lines
+}
+
+func formatReplaceSpec(path, version string) string {
+	if version == "" {
+		return path
+	}
+	return path + " " + version
 }
 
 func renderCapabilityTable(title, viaHeader string, changes []CapabilityChange) (string, []string) {

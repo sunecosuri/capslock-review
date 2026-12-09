@@ -66,6 +66,9 @@ func TestCLIErrors(t *testing.T) {
 		{name: "missing base file", args: []string{"--base", "/nonexistent/base.json", "--head", headPath}, wantCode: 1},
 		{name: "unwritable verdict output", args: []string{"--base", basePath, "--head", headPath, "--verdict-output", "/nonexistent/dir/verdict.json"}, wantCode: 1},
 		{name: "unwritable evidence output", args: []string{"--base", basePath, "--head", headPath, "--evidence-output", "/nonexistent/dir/evidence.json"}, wantCode: 1},
+		{name: "only base-go-mod", args: []string{"--base", basePath, "--head", headPath, "--base-go-mod", "go.mod"}, wantCode: 2},
+		{name: "only head-go-mod", args: []string{"--base", basePath, "--head", headPath, "--head-go-mod", "go.mod"}, wantCode: 2},
+		{name: "missing base-go-mod file", args: []string{"--base", basePath, "--head", headPath, "--base-go-mod", "/nonexistent/go.mod", "--head-go-mod", filepath.Join("..", "..", "go.mod")}, wantCode: 1},
 	}
 
 	for _, tc := range cases {
@@ -301,4 +304,65 @@ func TestCLIEvidenceOutputAndEmbedEvidence(t *testing.T) {
 			t.Errorf("--output content differs from stdout content")
 		}
 	})
+}
+
+func TestCLIGoModReplaceDiff(t *testing.T) {
+	purePath := filepath.Join("..", "..", "testdata", "pure.json")
+	tmpDir := t.TempDir()
+	baseMod := filepath.Join(tmpDir, "base.mod")
+	headMod := filepath.Join(tmpDir, "head.mod")
+	evidencePath := filepath.Join(tmpDir, "evidence.json")
+
+	if err := os.WriteFile(baseMod, []byte("module example.com/app\n\ngo 1.24.0\n\nreplace example.com/dep => ./old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(headMod, []byte("module example.com/app\n\ngo 1.24.0\n\nreplace example.com/dep => ./new\nreplace example.com/added => ../local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--base", purePath,
+		"--head", purePath,
+		"--base-go-mod", baseMod,
+		"--head-go-mod", headMod,
+		"--evidence-output", evidencePath,
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("run() exit code = %d, stderr = %s", code, stderr.String())
+	}
+
+	md := stdout.String()
+	for _, want := range []string{
+		"### Module changes",
+		"`example.com/added` (replace added): `=> ../local`",
+		"`example.com/dep` (replace changed): `./old` -> `./new`",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("stdout missing %q:\n%s", want, md)
+		}
+	}
+
+	raw, err := os.ReadFile(evidencePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pack review.EvidencePack
+	if err := json.Unmarshal(raw, &pack); err != nil {
+		t.Fatal(err)
+	}
+	if len(pack.ModuleReplaces) != 2 {
+		t.Fatalf("module_replaces len = %d, want 2", len(pack.ModuleReplaces))
+	}
+
+	// Parse error on malformed go.mod returns exit 1.
+	badMod := filepath.Join(tmpDir, "bad.mod")
+	if err := os.WriteFile(badMod, []byte("module example.com/app\nreplace\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"--base", purePath, "--head", purePath, "--base-go-mod", badMod, "--head-go-mod", headMod}, &stdout, &stderr); code != 1 {
+		t.Errorf("malformed go.mod exit code = %d, want 1 (stderr=%q)", code, stderr.String())
+	}
 }

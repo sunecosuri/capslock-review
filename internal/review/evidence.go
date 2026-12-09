@@ -13,13 +13,14 @@ const MaxEvidenceCallPathsPerGrant = 10
 
 // EvidencePack is the versioned machine-readable capability diff payload.
 type EvidencePack struct {
-	Version  int                    `json:"version"`
-	Verdict  string                 `json:"verdict"`
-	Counts   EvidenceCounts         `json:"counts"`
-	Modules  []EvidenceModule       `json:"modules"`
-	Added    []EvidenceAddedGrant   `json:"added"`
-	NewPaths []EvidenceNewPath      `json:"new_paths"`
-	Removed  []EvidenceRemovedGrant `json:"removed"`
+	Version        int                     `json:"version"`
+	Verdict        string                  `json:"verdict"`
+	Counts         EvidenceCounts          `json:"counts"`
+	Modules        []EvidenceModule        `json:"modules"`
+	ModuleReplaces []EvidenceModuleReplace `json:"module_replaces"`
+	Added          []EvidenceAddedGrant    `json:"added"`
+	NewPaths       []EvidenceNewPath       `json:"new_paths"`
+	Removed        []EvidenceRemovedGrant  `json:"removed"`
 }
 
 // EvidenceCounts summarizes added, removed, new-path, ignored, and per-severity counts.
@@ -41,6 +42,17 @@ type EvidenceModule struct {
 	Change      ModuleDiffKind `json:"change"`
 	BaseVersion string         `json:"base_version,omitempty"`
 	HeadVersion string         `json:"head_version,omitempty"`
+}
+
+// EvidenceModuleReplace records an added, removed, or changed go.mod replace directive.
+type EvidenceModuleReplace struct {
+	OldPath        string                `json:"old_path"`
+	OldVersion     string                `json:"old_version,omitempty"`
+	Change         ModuleReplaceDiffKind `json:"change"`
+	BaseNewPath    string                `json:"base_new_path,omitempty"`
+	BaseNewVersion string                `json:"base_new_version,omitempty"`
+	HeadNewPath    string                `json:"head_new_path,omitempty"`
+	HeadNewVersion string                `json:"head_new_version,omitempty"`
 }
 
 // EvidenceGrantModule associates a package grant with its enclosing Go module.
@@ -147,6 +159,19 @@ func buildEvidencePack(report Report, maxCallPaths int) (EvidencePack, error) {
 		})
 	}
 
+	moduleReplaces := make([]EvidenceModuleReplace, 0, len(report.ModuleReplaces))
+	for _, r := range report.ModuleReplaces {
+		moduleReplaces = append(moduleReplaces, EvidenceModuleReplace{
+			OldPath:        r.OldPath,
+			OldVersion:     r.OldVersion,
+			Change:         r.Kind,
+			BaseNewPath:    r.BaseNewPath,
+			BaseNewVersion: r.BaseNewVersion,
+			HeadNewPath:    r.HeadNewPath,
+			HeadNewVersion: r.HeadNewVersion,
+		})
+	}
+
 	added := make([]EvidenceAddedGrant, 0, len(report.Added))
 	for _, ch := range report.Added {
 		mod := buildEvidenceGrantModule(ch)
@@ -214,10 +239,11 @@ func buildEvidencePack(report Report, maxCallPaths int) (EvidencePack, error) {
 			Medium:          report.CountsBySeverity[SeverityMedium],
 			Low:             report.CountsBySeverity[SeverityLow],
 		},
-		Modules:  modules,
-		Added:    added,
-		NewPaths: newPaths,
-		Removed:  removed,
+		Modules:        modules,
+		ModuleReplaces: moduleReplaces,
+		Added:          added,
+		NewPaths:       newPaths,
+		Removed:        removed,
 	}, nil
 }
 
