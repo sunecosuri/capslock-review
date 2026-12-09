@@ -1434,7 +1434,7 @@ func isValidImportPath(pkg string) bool {
 	if pkg == "" || pkg[0] == '/' || pkg[len(pkg)-1] == '/' {
 		return false
 	}
-	for _, seg := range strings.Split(pkg, "/") {
+	for seg := range strings.SplitSeq(pkg, "/") {
 		if seg == "" || seg == "." || seg == ".." {
 			return false
 		}

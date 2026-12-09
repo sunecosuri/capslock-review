@@ -516,11 +516,11 @@ func TestRenderMarkdownWithEvidenceSmallAndDegradation(t *testing.T) {
 func buildLargePathReport(grantCount, pathsPerGrant int) review.Report {
 	base := capslock.Snapshot{Grants: map[capslock.GrantKey]capslock.Grant{}}
 	head := capslock.Snapshot{Grants: map[capslock.GrantKey]capslock.Grant{}}
-	for i := 0; i < grantCount; i++ {
+	for i := range grantCount {
 		pkgDir := fmt.Sprintf("example.com/megamodule/pkg%03d/日本語パッケージ", i)
 		paths := make([]capslock.CallPath, 0, pathsPerGrant)
 		funcs := make([]string, 0, pathsPerGrant)
-		for j := 0; j < pathsPerGrant; j++ {
+		for j := range pathsPerGrant {
 			fn := fmt.Sprintf("%s.Entry%02d", pkgDir, j)
 			funcs = append(funcs, fn)
 			paths = append(paths, capslock.CallPath{
@@ -554,11 +554,11 @@ func buildLargePathReport(grantCount, pathsPerGrant int) review.Report {
 func extractEmbeddedEvidenceJSON(t *testing.T, md string) string {
 	t.Helper()
 	const marker = "<summary>Evidence (JSON)</summary>\n\n```json\n"
-	idx := strings.Index(md, marker)
-	if idx < 0 {
+	_, after, ok := strings.Cut(md, marker)
+	if !ok {
 		t.Fatalf("evidence JSON block marker not found in:\n%s", md)
 	}
-	rest := md[idx+len(marker):]
+	rest := after
 	end := strings.Index(rest, "\n```\n\n</details>")
 	if end < 0 {
 		t.Fatalf("evidence JSON closing fence not found in:\n%s", rest)
