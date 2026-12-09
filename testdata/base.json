@@ -1,0 +1,222 @@
+{
+	"capabilityInfo": [
+		{
+			"packageName": "main",
+			"capabilityName": "FILES",
+			"capability": "CAPABILITY_FILES",
+			"depPath": "example.com/sampleapp.main example.com/sampleapp/helper.ReadConfig example.com/extdep.ReadFile os.ReadFile",
+			"path": [
+				{
+					"name": "example.com/sampleapp.main",
+					"package": "example.com/sampleapp"
+				},
+				{
+					"name": "example.com/sampleapp/helper.ReadConfig",
+					"site": {
+						"filename": "main.go",
+						"line": "20",
+						"column": "30"
+					},
+					"package": "example.com/sampleapp/helper"
+				},
+				{
+					"name": "example.com/extdep.ReadFile",
+					"site": {
+						"filename": "helper.go",
+						"line": "10",
+						"column": "24"
+					},
+					"package": "example.com/extdep"
+				},
+				{
+					"name": "os.ReadFile",
+					"site": {
+						"filename": "dep.go",
+						"line": "6",
+						"column": "20"
+					},
+					"package": "os"
+				}
+			],
+			"packageDir": "example.com/sampleapp",
+			"capabilityType": "CAPABILITY_TYPE_TRANSITIVE"
+		},
+		{
+			"packageName": "helper",
+			"capabilityName": "FILES",
+			"capability": "CAPABILITY_FILES",
+			"depPath": "example.com/sampleapp/helper.ReadConfig example.com/extdep.ReadFile os.ReadFile",
+			"path": [
+				{
+					"name": "example.com/sampleapp/helper.ReadConfig",
+					"package": "example.com/sampleapp/helper"
+				},
+				{
+					"name": "example.com/extdep.ReadFile",
+					"site": {
+						"filename": "helper.go",
+						"line": "10",
+						"column": "24"
+					},
+					"package": "example.com/extdep"
+				},
+				{
+					"name": "os.ReadFile",
+					"site": {
+						"filename": "dep.go",
+						"line": "6",
+						"column": "20"
+					},
+					"package": "os"
+				}
+			],
+			"packageDir": "example.com/sampleapp/helper",
+			"capabilityType": "CAPABILITY_TYPE_TRANSITIVE"
+		},
+		{
+			"packageName": "main",
+			"capabilityName": "NETWORK",
+			"capability": "CAPABILITY_NETWORK",
+			"depPath": "example.com/sampleapp.fetchStatus net/http.Get",
+			"path": [
+				{
+					"name": "example.com/sampleapp.fetchStatus",
+					"package": "example.com/sampleapp"
+				},
+				{
+					"name": "net/http.Get",
+					"site": {
+						"filename": "main.go",
+						"line": "11",
+						"column": "23"
+					},
+					"package": "net/http"
+				}
+			],
+			"packageDir": "example.com/sampleapp",
+			"capabilityType": "CAPABILITY_TYPE_DIRECT"
+		},
+		{
+			"packageName": "main",
+			"capabilityName": "NETWORK",
+			"capability": "CAPABILITY_NETWORK",
+			"depPath": "example.com/sampleapp.main example.com/sampleapp.fetchStatus net/http.Get",
+			"path": [
+				{
+					"name": "example.com/sampleapp.main",
+					"package": "example.com/sampleapp"
+				},
+				{
+					"name": "example.com/sampleapp.fetchStatus",
+					"site": {
+						"filename": "main.go",
+						"line": "22",
+						"column": "20"
+					},
+					"package": "example.com/sampleapp"
+				},
+				{
+					"name": "net/http.Get",
+					"site": {
+						"filename": "main.go",
+						"line": "11",
+						"column": "23"
+					},
+					"package": "net/http"
+				}
+			],
+			"packageDir": "example.com/sampleapp",
+			"capabilityType": "CAPABILITY_TYPE_DIRECT"
+		},
+		{
+			"packageName": "main",
+			"capabilityName": "UNANALYZED",
+			"capability": "CAPABILITY_UNANALYZED",
+			"depPath": "example.com/sampleapp.fetchStatus (net/http/internal/http2.transportResponseBody).Close (*bufio.Writer).Flush",
+			"path": [
+				{
+					"name": "example.com/sampleapp.fetchStatus",
+					"package": "example.com/sampleapp"
+				},
+				{
+					"name": "(net/http/internal/http2.transportResponseBody).Close",
+					"site": {
+						"filename": "main.go",
+						"line": "15",
+						"column": "2"
+					},
+					"package": "net/http/internal/http2"
+				},
+				{
+					"name": "(*bufio.Writer).Flush",
+					"site": {
+						"filename": "transport.go",
+						"line": "2476",
+						"column": "14"
+					},
+					"package": "bufio"
+				}
+			],
+			"packageDir": "example.com/sampleapp",
+			"capabilityType": "CAPABILITY_TYPE_DIRECT"
+		},
+		{
+			"packageName": "main",
+			"capabilityName": "UNANALYZED",
+			"capability": "CAPABILITY_UNANALYZED",
+			"depPath": "example.com/sampleapp.main example.com/sampleapp.fetchStatus (net/http/internal/http2.transportResponseBody).Close (*bufio.Writer).Flush",
+			"path": [
+				{
+					"name": "example.com/sampleapp.main",
+					"package": "example.com/sampleapp"
+				},
+				{
+					"name": "example.com/sampleapp.fetchStatus",
+					"site": {
+						"filename": "main.go",
+						"line": "22",
+						"column": "20"
+					},
+					"package": "example.com/sampleapp"
+				},
+				{
+					"name": "(net/http/internal/http2.transportResponseBody).Close",
+					"site": {
+						"filename": "main.go",
+						"line": "15",
+						"column": "2"
+					},
+					"package": "net/http/internal/http2"
+				},
+				{
+					"name": "(*bufio.Writer).Flush",
+					"site": {
+						"filename": "transport.go",
+						"line": "2476",
+						"column": "14"
+					},
+					"package": "bufio"
+				}
+			],
+			"packageDir": "example.com/sampleapp",
+			"capabilityType": "CAPABILITY_TYPE_DIRECT"
+		}
+	],
+	"moduleInfo": [
+		{
+			"path": "example.com/extdep",
+			"version": "v1.0.0"
+		}
+	],
+	"packageInfo": [
+		{
+			"path": "example.com/extdep"
+		},
+		{
+			"path": "example.com/sampleapp"
+		},
+		{
+			"path": "example.com/sampleapp/helper"
+		}
+	]
+}
