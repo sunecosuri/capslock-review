@@ -149,3 +149,9 @@ Slicing a rendered Markdown string at 65,536 characters can split a multi-byte U
 ### 6. Emit `--verdict-output` JSON and keep GitHub label calls in `action.yml`
 
 Adding a GitHub API client to the Go CLI would introduce authentication, retry, and REST/GraphQL client dependencies into a binary designed to read local files only. Instead, `--verdict-output` writes a small JSON summary (`verdict`, `added`, `removed`, `ignored`, `high`, `medium`, `low`) while keeping exit code `0` on successful report generation. `action.yml` reads `verdict` with standard POSIX tools (`tr` and `sed`) without assuming `jq`, exposes it as a step/action output, and syncs the optional `label-on-new-capabilities` label with `gh`. Label errors fail the job by default, matching the sticky comment step so permission misconfigurations cannot silently skip labeling.
+
+### 7. Keep comment posting opt-out via `post-comment` and leave cooldowns and external scanners to the caller
+
+Dependency update cooldowns (configured in Dependabot or Renovate) and complementary scanners such as `govulncheck` belong in the caller workflow rather than inside `action.yml` or `capslock-review`. Keeping `capslock-review` focused on capability diffing, verdict generation, and report rendering avoids coupling its installation steps, inputs, and failure semantics to unrelated tools.
+
+Comment posting in `action.yml` is opt-out (`post-comment: "true"` by default) rather than removed altogether. Single-tool workflows keep the zero-config default that posts and updates the sticky PR comment automatically, while workflows combining multiple checks into one comment can set `post-comment: "false"` and compose `outputs.report-path` caller-side. Keeping the `Sync PR label` step independent of `post-comment` ensures automated label updates continue to work when the caller manages comments itself.

@@ -22,6 +22,10 @@ inputs:
     description: Package pattern passed to capslock -packages.
     required: false
     default: "./..."
+  post-comment:
+    description: Post or update the sticky pull request comment with the generated report. Set to "false" to only generate the report (outputs report-path and verdict) without posting, e.g. when the caller merges the report into a combined comment.
+    required: false
+    default: "true"
   comment-header:
     description: Sticky comment header used by marocchino/sticky-pull-request-comment to update comments idempotently.
     required: false
@@ -161,7 +165,9 @@ runs:
         printf 'verdict=%s\n' "$verdict" >> "$GITHUB_OUTPUT"
 
     - name: Post or update PR comment
-      if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+      if: >-
+        inputs.post-comment != 'false' &&
+        (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
       uses: marocchino/sticky-pull-request-comment@v3
       with:
         GITHUB_TOKEN: ${{ inputs.github-token }}

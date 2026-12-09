@@ -104,8 +104,8 @@ capabilities:
 
 `action.yml` and `.github/workflows/capslock-review.yml` split responsibilities cleanly:
 
-- **Caller workflow (`.github/workflows/capslock-review.yml`)** owns triggers (`pull_request` on `**/go.mod` and `**/go.sum`), bot filtering (`dependabot[bot]` and `renovate[bot]`), `GITHUB_TOKEN` permissions, checking out the `base` and `head` commits, setting up Go, and installing `capslock`. Keeping `actions/checkout` in the workflow lets repositories configure custom fetch depths, private submodules, or sparse checkouts.
-- **Composite Action (`action.yml`)** checks out nothing itself. It validates the target directories, builds `capslock-review` from the action checkout when not already on `PATH`, runs `capslock` in both the base and head directories, runs `capslock-review`, posts or updates the pull request comment with `marocchino/sticky-pull-request-comment@v3`, and optionally adds or removes a pull request label with `gh`.
+- **Caller workflow (`.github/workflows/capslock-review.yml`)** owns triggers (`pull_request` on `**/go.mod` and `**/go.sum`), bot filtering (`dependabot[bot]` and `renovate[bot]`), `GITHUB_TOKEN` permissions, checking out the `base` and `head` commits, setting up Go, and installing `capslock`. Keeping `actions/checkout` in the workflow lets repositories configure custom fetch depths, private submodules, or sparse checkouts. When `post-comment` is `"false"`, the caller workflow can also compose `outputs.report-path` with output from other tools into one pull request comment.
+- **Composite Action (`action.yml`)** checks out nothing itself. It validates the target directories, builds `capslock-review` from the action checkout when not already on `PATH`, runs `capslock` in both the base and head directories, runs `capslock-review`, posts or updates the pull request comment with `marocchino/sticky-pull-request-comment@v3` unless `post-comment` is `"false"`, and optionally adds or removes a pull request label with `gh`.
 
 ### Workflow example
 
@@ -193,6 +193,98 @@ Set `working-directory` to the module directory relative to `base-path` and `hea
 
 When `config` is omitted, `action.yml` checks `<head-path>/<working-directory>/.capslock-review.yaml` first and `<head-path>/.capslock-review.yaml` second, then falls back to built-in defaults.
 
+### Combine with other tools in one PR comment
+
+Set `post-comment: "false"` when you want the caller workflow to merge the `capslock-review` report with output from another tool, such as `govulncheck`, into a single sticky pull request comment. Report generation, `report-path` and `verdict` outputs, and `label-on-new-capabilities` label sync still run.
+
+```yaml
+name: Dependency Security Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "**/go.mod"
+      - "**/go.sum"
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  dependency-review:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' ||
+      github.event.pull_request.user.login == 'renovate[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout base revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Checkout head revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: head/go.mod
+
+      - name: Install capslock
+        run: go install github.com/google/capslock/cmd/capslock@v0.3.4
+
+      - name: Run capslock-review
+        id: capslock
+        uses: sunecosuri/capslock-review@v1
+        with:
+          base-path: base
+          head-path: head
+          working-directory: .
+          post-comment: "false"
+          label-on-new-capabilities: "capslock-review"
+
+      - name: Run govulncheck
+        id: govulncheck
+        working-directory: head
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          export PATH="$(go env GOPATH)/bin:${PATH}"
+          status=0
+          govulncheck ./... > "${{ runner.temp }}/govulncheck.txt" 2>&1 || status=$?
+          printf 'exit-code=%s\n' "$status" >> "$GITHUB_OUTPUT"
+
+      - name: Combine reports
+        env:
+          CAPSLOCK_REPORT: ${{ steps.capslock.outputs.report-path }}
+          GOVULNCHECK_REPORT: ${{ runner.temp }}/govulncheck.txt
+          GOVULNCHECK_EXIT: ${{ steps.govulncheck.outputs.exit-code }}
+        run: |
+          {
+            cat "$CAPSLOCK_REPORT"
+            printf '\n---\n\n## govulncheck (exit code %s)\n\n```text\n' "$GOVULNCHECK_EXIT"
+            cat "$GOVULNCHECK_REPORT"
+            printf '\n```\n'
+          } > "${{ runner.temp }}/combined-report.md"
+
+      - name: Post combined PR comment
+        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+        uses: marocchino/sticky-pull-request-comment@v3
+        with:
+          GITHUB_TOKEN: ${{ github.token }}
+          header: dependency-security-review
+          path: ${{ runner.temp }}/combined-report.md
+
+      - name: Fail if govulncheck reported vulnerabilities
+        if: steps.govulncheck.outputs.exit-code != '0'
+        run: exit "${{ steps.govulncheck.outputs.exit-code }}"
+```
+
 ### Action inputs and outputs
 
 | Input | Required | Default | Description |
@@ -202,6 +294,7 @@ When `config` is omitted, `action.yml` checks `<head-path>/<working-directory>/.
 | `working-directory` | No | `.` | Go module directory relative to `base-path` and `head-path`. |
 | `config` | No | `""` | Path to `.capslock-review.yaml` (absolute, or relative to `head-path` or working directory). |
 | `packages` | No | `./...` | Package pattern passed to `capslock -packages`. |
+| `post-comment` | No | `"true"` | Post or update the sticky pull request comment with the generated report. Set to `"false"` to skip only the sticky comment step. Report generation, `report-path` and `verdict` outputs, and label sync still run. |
 | `comment-header` | No | `capslock-review` | Sticky comment identifier passed to `marocchino/sticky-pull-request-comment`. |
 | `label-on-new-capabilities` | No | `""` | Pull request label added when `verdict` is `new_capabilities` and removed when `verdict` is `no_new_capabilities`. Leave empty to disable labeling. |
 | `github-token` | No | `${{ github.token }}` | Token passed to `marocchino/sticky-pull-request-comment` and `gh` for PR label updates. |

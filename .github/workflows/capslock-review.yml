@@ -60,3 +60,4 @@ jobs:
           working-directory: .
           label-on-new-capabilities: "capslock-review"
           # config: .capslock-review.yaml
+          # post-comment: "false"  # Skip sticky PR comment when composing a combined comment caller-side.
