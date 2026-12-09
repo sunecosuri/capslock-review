@@ -20,15 +20,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 
 	var (
-		basePath   string
-		headPath   string
-		configPath string
-		outputPath string
+		basePath          string
+		headPath          string
+		configPath        string
+		outputPath        string
+		verdictOutputPath string
 	)
 	fs.StringVar(&basePath, "base", "", "path to base capslock -output=json file (required)")
 	fs.StringVar(&headPath, "head", "", "path to head capslock -output=json file (required)")
 	fs.StringVar(&configPath, "config", "", "path to .capslock-review.yaml config file (optional)")
 	fs.StringVar(&outputPath, "output", "", "path to write Markdown output instead of stdout (optional)")
+	fs.StringVar(&verdictOutputPath, "verdict-output", "", "path to write verdict summary JSON (optional)")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -69,12 +71,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error writing output %s: %v\n", outputPath, err)
 			return 1
 		}
-		return 0
-	}
-
-	if _, err := io.WriteString(stdout, markdown); err != nil {
+	} else if _, err := io.WriteString(stdout, markdown); err != nil {
 		fmt.Fprintf(stderr, "error writing stdout: %v\n", err)
 		return 1
+	}
+
+	if verdictOutputPath != "" {
+		verdictJSON, err := review.RenderVerdictJSON(report)
+		if err != nil {
+			fmt.Fprintf(stderr, "error rendering verdict JSON: %v\n", err)
+			return 1
+		}
+		if err := os.WriteFile(verdictOutputPath, verdictJSON, 0o644); err != nil {
+			fmt.Fprintf(stderr, "error writing verdict output %s: %v\n", verdictOutputPath, err)
+			return 1
+		}
 	}
 	return 0
 }
