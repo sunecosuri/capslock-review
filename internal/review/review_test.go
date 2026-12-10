@@ -241,7 +241,7 @@ func TestCase5OversizedReportTruncatesSafely(t *testing.T) {
 	}
 
 	// Generate enough grants and multi-byte UTF-8 call paths to blow past 65,536 chars if untruncated.
-	for i := 0; i < 400; i++ {
+	for i := range 400 {
 		pkgDir := fmt.Sprintf("example.com/megamodule/pkg%03d/日本語パッケージ", i)
 		key := capslock.GrantKey{
 			PackageDir: pkgDir,
@@ -308,7 +308,7 @@ func TestCase5OversizedReportTruncatesSafely(t *testing.T) {
 func TestOversizedSingleDetailBlockTruncatesCleanly(t *testing.T) {
 	base := loadFixture(t, "pure.json")
 	var paths []capslock.CallPath
-	for i := 0; i < 1500; i++ {
+	for i := range 1500 {
 		paths = append(paths, capslock.CallPath{
 			Steps: []capslock.CallStep{
 				{Name: fmt.Sprintf("example.com/app.CallSite%04d", i), Package: "example.com/app"},
@@ -524,7 +524,7 @@ func TestNewPathsToExistingCapabilities(t *testing.T) {
 	t.Run("oversized new paths report stays within MaxCommentRunes with valid details", func(t *testing.T) {
 		base := capslock.Snapshot{Grants: map[capslock.GrantKey]capslock.Grant{}}
 		head := capslock.Snapshot{Grants: map[capslock.GrantKey]capslock.Grant{}}
-		for i := 0; i < 400; i++ {
+		for i := range 400 {
 			pkgDir := fmt.Sprintf("example.com/megamodule/pkg%03d/日本語パッケージ", i)
 			key := capslock.GrantKey{PackageDir: pkgDir, Capability: "EXEC"}
 			base.Grants[key] = capslock.Grant{
@@ -610,4 +610,102 @@ func TestDiffModuleReplacesAndRendering(t *testing.T) {
 			t.Errorf("markdown missing %q:\n%s", want, md)
 		}
 	}
+}
+
+func TestTypeArgOnlyPathsAreSeparatedFromNewPaths(t *testing.T) {
+	key := capslock.GrantKey{PackageDir: "example.com/test/fixtures", Capability: "OPERATING_SYSTEM"}
+	sortPath := func(typeArg string) capslock.CallPath {
+		name := "slices.SortFunc[[]" + typeArg + ", " + typeArg + "]"
+		return capslock.CallPath{
+			DepPath: "example.com/test/fixtures.New io/fs.ReadDir " + name + " (*os.rootFS).ReadDir$1",
+			Steps: []capslock.CallStep{
+				{Name: "example.com/test/fixtures.New", Package: "example.com/test/fixtures"},
+				{Name: "io/fs.ReadDir", Package: "io/fs"},
+				{Name: name, Package: "slices"},
+				{Name: "(*os.rootFS).ReadDir$1", Package: "os"},
+			},
+		}
+	}
+	snapshot := func(paths ...capslock.CallPath) capslock.Snapshot {
+		return capslock.Snapshot{
+			Grants: map[capslock.GrantKey]capslock.Grant{
+				key: {PackageName: "fixtures", Transitive: true, CallPaths: paths},
+			},
+		}
+	}
+
+	t.Run("alias spelling only is listed separately and not counted as a new path", func(t *testing.T) {
+		report := review.Analyze(snapshot(sortPath("io/fs.DirEntry")), snapshot(sortPath("os.DirEntry")), config.Default())
+
+		if len(report.NewPaths) != 0 {
+			t.Fatalf("NewPaths = %+v, want none", report.NewPaths)
+		}
+		if len(report.TypeArgOnlyPaths) != 1 || len(report.TypeArgOnlyPaths[0].CallPaths) != 1 {
+			t.Fatalf("TypeArgOnlyPaths = %+v, want one grant with one path", report.TypeArgOnlyPaths)
+		}
+
+		md := review.RenderMarkdown(report)
+		for _, want := range []string{
+			"No new capabilities were added in this change",
+			"differ from base only in generic type argument spelling",
+			"### Paths differing only in type argument spelling",
+			"type argument spelling only",
+			"slices.SortFunc[[]os.DirEntry, os.DirEntry]",
+		} {
+			if !strings.Contains(md, want) {
+				t.Errorf("markdown missing %q:\n%s", want, md)
+			}
+		}
+		if strings.Contains(md, "### New paths to existing capabilities") {
+			t.Errorf("markdown must not list type-argument-only paths as new paths:\n%s", md)
+		}
+
+		verdict, err := review.RenderVerdictJSON(report)
+		if err != nil {
+			t.Fatalf("RenderVerdictJSON error: %v", err)
+		}
+		if !strings.Contains(string(verdict), `"new_paths":0`) || !strings.Contains(string(verdict), `"type_arg_only_paths":1`) {
+			t.Errorf("verdict JSON = %s", verdict)
+		}
+
+		evidence, err := review.RenderEvidenceJSON(report)
+		if err != nil {
+			t.Fatalf("RenderEvidenceJSON error: %v", err)
+		}
+		if !strings.Contains(string(evidence), `"type_arg_only_paths": 1`) || !strings.Contains(string(evidence), `"type_arg_only_paths": [`) {
+			t.Errorf("evidence JSON missing type_arg_only_paths:\n%s", evidence)
+		}
+	})
+
+	t.Run("a new type from another package in type arguments stays in NewPaths", func(t *testing.T) {
+		report := review.Analyze(snapshot(sortPath("io/fs.DirEntry")), snapshot(sortPath("example.com/evil.Entry")), config.Default())
+
+		if len(report.TypeArgOnlyPaths) != 0 {
+			t.Fatalf("TypeArgOnlyPaths = %+v, want none for cross-package non-stdlib type", report.TypeArgOnlyPaths)
+		}
+		if len(report.NewPaths) != 1 || len(report.NewPaths[0].CallPaths) != 1 {
+			t.Fatalf("NewPaths = %+v, want one grant with one path", report.NewPaths)
+		}
+		if md := review.RenderMarkdown(report); !strings.Contains(md, "example.com/evil.Entry") {
+			t.Errorf("markdown must show the type argument that changed:\n%s", md)
+		}
+	})
+
+	t.Run("a path through a different function is still a new path", func(t *testing.T) {
+		other := sortPath("io/fs.DirEntry")
+		other.DepPath = "example.com/test/fixtures.New example.com/evil.Run os/exec.Command"
+		other.Steps = []capslock.CallStep{
+			{Name: "example.com/test/fixtures.New", Package: "example.com/test/fixtures"},
+			{Name: "example.com/evil.Run", Package: "example.com/evil"},
+			{Name: "os/exec.Command", Package: "os/exec"},
+		}
+		report := review.Analyze(snapshot(sortPath("io/fs.DirEntry")), snapshot(sortPath("os.DirEntry"), other), config.Default())
+
+		if len(report.NewPaths) != 1 || len(report.NewPaths[0].CallPaths) != 1 || report.NewPaths[0].CallPaths[0].DepPath != other.DepPath {
+			t.Fatalf("NewPaths = %+v, want only the genuinely new path", report.NewPaths)
+		}
+		if len(report.TypeArgOnlyPaths) != 1 {
+			t.Fatalf("TypeArgOnlyPaths = %+v, want the alias-only path listed separately", report.TypeArgOnlyPaths)
+		}
+	})
 }

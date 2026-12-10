@@ -54,13 +54,14 @@ Exit codes:
 When `--verdict-output` is set, `capslock-review` writes a JSON object with this schema:
 
 ```json
-{"verdict":"new_capabilities","added":3,"removed":0,"new_paths":0,"ignored":0,"high":2,"medium":1,"low":0}
+{"verdict":"new_capabilities","added":3,"removed":0,"new_paths":0,"type_arg_only_paths":0,"ignored":0,"high":2,"medium":1,"low":0}
 ```
 
 - `verdict`: `"new_capabilities"` when one or more non-ignored capabilities are added, or `"no_new_capabilities"` otherwise. New paths to existing capabilities do not change `verdict`.
 - `added`: Count of non-ignored added capability grants.
 - `removed`: Count of non-ignored removed capability grants.
 - `new_paths`: Count of non-ignored existing `(package, capability)` grants with new `via` packages or new call paths.
+- `type_arg_only_paths`: Count of non-ignored existing grants whose head-only call paths pair uniquely with a base-only call path under the strict type-argument spelling rules (see [Paths differing only in type argument spelling](#paths-differing-only-in-type-argument-spelling)). Not included in `new_paths`.
 - `ignored`: Total count of added, removed, and new-path findings ignored by configuration.
 - `high`, `medium`, `low`: Counts of non-ignored added grants by severity (separate from `new_paths`).
 
@@ -78,6 +79,7 @@ When `--evidence-output` is set, `capslock-review` writes pretty-printed version
     "added": 3,
     "removed": 0,
     "new_paths": 0,
+    "type_arg_only_paths": 0,
     "ignored_added": 0,
     "ignored_removed": 0,
     "ignored_new_paths": 0,
@@ -121,6 +123,7 @@ When `--evidence-output` is set, `capslock-review` writes pretty-printed version
     }
   ],
   "new_paths": [],
+  "type_arg_only_paths": [],
   "removed": []
 }
 ```
@@ -133,7 +136,25 @@ Key fields and rules:
 - `added[].new_functions`: Sorted distinct function names in the head grant minus functions in the base grant for the same `(package, capability)` key.
 - `added[].call_paths`, `call_path_count`, `call_paths_truncated`: Up to `10` call paths by default (`MaxEvidenceCallPathsPerGrant`). `call_path_count` records the total before capping, and `call_paths_truncated` is `true` when included paths are fewer than `call_path_count`.
 - `new_paths[]`: Existing `(package, capability)` grants with newly introduced `via` packages or line-number-independent call paths, including `became_direct`, `new_via_packages`, `new_functions`, `call_paths`, `call_path_count`, and `call_paths_truncated` (subject to the same per-grant cap and staged embedding degradation).
+- `type_arg_only_paths[]`: Same shape as `new_paths[]`, for call paths that satisfy the strict type-argument spelling demotion rules. `new_via_packages` is always empty, and `new_functions` contains only new functions present in the demoted paths.
 - `removed[]`: Basic identifiers only (`package`, optional `package_name`, `capability`, and `severity`).
+
+### Paths differing only in type argument spelling
+
+`capslock` can spell the same generic instantiation with a type alias or its target across runs on identical code, for example `slices.SortFunc[[]os.DirEntry, os.DirEntry]` and `slices.SortFunc[[]io/fs.DirEntry, io/fs.DirEntry]` (`os.DirEntry` is an alias of `io/fs.DirEntry`).
+
+`capslock-review` moves a head-only call path from `New paths to existing capabilities` into `Paths differing only in type argument spelling` (`type_arg_only_paths`) only when every condition below holds. Any failed check, ambiguity, or parse error fails closed and keeps the path in `New paths to existing capabilities`:
+
+1. **Base-only pairing**: The candidate pairs a head-only call path with a base-only call path (using exact `CallPathSignature`). Surviving base paths never absorb newly added instantiations.
+2. **Step structure**: Both paths have the same non-zero step count, matching `Package` on every step, identical non-type-argument text (function name, receiver shape, method name, and suffixes such as `$1`, `$thunk`, or `$bound`), at least one step with a bracketed type argument list, and consistent `DepPath` values. Lexical scanning accounts for nested brackets, string, raw-string, and rune literals, and comments.
+3. **Type-argument skeleton**: Every type argument list has the same arity and identical Go type structure (`*`, `[]`, `[N]` including length `N`, `map[K]V`, channel direction, `func` signature shape, `struct` fields and tags, `interface` methods and type terms, and nested generic applications `G[...]`).
+4. **Leaf type tokens**: Every differing named type token has the same trailing identifier and matching package qualification (`pkgB.Ident` versus `pkgH.Ident`), except the Go specification aliases `byte`/`uint8` and `rune`/`int32`. `any` versus `interface{}` has a different skeleton and stays in `new_paths`.
+5. **Package boundary**: Every differing package pair `(pkgB, pkgH)` is either two Go standard library packages, or two non-stdlib packages that both exist in base `PackageInfo`, belong to the same module in base `ModuleInfo`, and do not belong to a module added in head. Standard library and non-stdlib packages never match across boundaries.
+6. **Package conversion consistency**: All differing package pairs within one path pair reduce to a single unordered package pair, and one `(pkgB, Ident)` never splits into different head packages (or vice versa).
+7. **Strict uniqueness**: Within a grant, each stripped-signature group must contain exactly one base-only path and one head-only path. Groups with multiple candidates keep all head-only paths in `new_paths`.
+8. **Site filename and functions**: When both corresponding steps carry a non-empty `Site.Filename`, the filenames must match. `type_arg_only_paths[].new_functions` includes only new functions from the demoted paths.
+
+Demoted paths are not counted in `new_paths` and do not trigger `label-on-new-paths`, while remaining visible in Markdown and JSON output.
 
 When `--embed-evidence` is set, `capslock-review` appends the JSON inside a collapsed `<details><summary>Evidence (JSON)</summary>...</details>` block at the end of the Markdown report while keeping the combined output within GitHub's comment limit (`64,000` runes). The human-readable report body comes first. If the combined comment exceeds `64,000` runes, `capslock-review` retries embedding with per-grant call-path caps of `5`, `2`, `1`, and `0`. If even cap `0` does not fit, it omits the JSON and appends a complete `<details>` block advising callers to use `--evidence-output` instead.
 

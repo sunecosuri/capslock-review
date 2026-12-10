@@ -24,10 +24,10 @@ jobs:
       # External repositories should omit these two steps and reference
       # `uses: sunecosuri/capslock-review@v1` directly after installing capslock.
       - name: Checkout action repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Checkout head revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 2
           path: head

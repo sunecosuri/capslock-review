@@ -18,11 +18,17 @@ func Analyze(base, head capslock.Snapshot, resolver SeverityResolver) Report {
 		},
 	}
 
+	typeArgCtx := newTypeArgContext(base, head)
+
 	for key, grant := range head.Grants {
 		if baseGrant, exists := base.Grants[key]; exists {
 			newVia := diffStrings(grant.ViaPackages, baseGrant.ViaPackages)
-			newPaths := diffCallPaths(grant.CallPaths, baseGrant.CallPaths)
-			if len(newVia) == 0 && len(newPaths) == 0 {
+			newPaths, typeArgOnly := splitTypeArgOnlyPaths(
+				grant.CallPaths,
+				baseGrant.CallPaths,
+				typeArgCtx,
+			)
+			if len(newVia) == 0 && len(newPaths) == 0 && len(typeArgOnly) == 0 {
 				continue
 			}
 			sev := resolveSeverity(resolver, key.Capability)
@@ -30,12 +36,22 @@ func Analyze(base, head capslock.Snapshot, resolver SeverityResolver) Report {
 				report.IgnoredNewPaths++
 				continue
 			}
-			change := newCapabilityChange(key, grant, sev, base.Modules, head.Modules)
-			change.BecameDirect = !baseGrant.Direct && grant.Direct
-			change.ViaPackages = newVia
-			change.NewFunctions = diffStrings(grant.Functions, baseGrant.Functions)
-			change.CallPaths = cloneCallPaths(newPaths)
-			report.NewPaths = append(report.NewPaths, change)
+			grantNewFuncs := diffStrings(grant.Functions, baseGrant.Functions)
+			if len(newVia) > 0 || len(newPaths) > 0 {
+				change := newCapabilityChange(key, grant, sev, base.Modules, head.Modules)
+				change.BecameDirect = !baseGrant.Direct && grant.Direct
+				change.ViaPackages = newVia
+				change.NewFunctions = grantNewFuncs
+				change.CallPaths = cloneCallPaths(newPaths)
+				report.NewPaths = append(report.NewPaths, change)
+			}
+			if len(typeArgOnly) > 0 {
+				change := newCapabilityChange(key, grant, sev, base.Modules, head.Modules)
+				change.ViaPackages = nil
+				change.NewFunctions = demotedNewFunctions(grantNewFuncs, typeArgOnly)
+				change.CallPaths = cloneCallPaths(typeArgOnly)
+				report.TypeArgOnlyPaths = append(report.TypeArgOnlyPaths, change)
+			}
 			continue
 		}
 		sev := resolveSeverity(resolver, key.Capability)
@@ -69,6 +85,7 @@ func Analyze(base, head capslock.Snapshot, resolver SeverityResolver) Report {
 
 	sortChanges(report.Added)
 	sortChanges(report.NewPaths)
+	sortChanges(report.TypeArgOnlyPaths)
 	sortChanges(report.Removed)
 	report.ModuleDiffs = diffModules(base.Modules, head.Modules)
 

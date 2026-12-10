@@ -20,6 +20,7 @@ type EvidencePack struct {
 	ModuleReplaces []EvidenceModuleReplace `json:"module_replaces"`
 	Added          []EvidenceAddedGrant    `json:"added"`
 	NewPaths       []EvidenceNewPath       `json:"new_paths"`
+	TypeArgOnly    []EvidenceNewPath       `json:"type_arg_only_paths"`
 	Removed        []EvidenceRemovedGrant  `json:"removed"`
 }
 
@@ -28,6 +29,7 @@ type EvidenceCounts struct {
 	Added           int `json:"added"`
 	Removed         int `json:"removed"`
 	NewPaths        int `json:"new_paths"`
+	TypeArgOnly     int `json:"type_arg_only_paths"`
 	IgnoredAdded    int `json:"ignored_added"`
 	IgnoredRemoved  int `json:"ignored_removed"`
 	IgnoredNewPaths int `json:"ignored_new_paths"`
@@ -193,8 +195,46 @@ func buildEvidencePack(report Report, maxCallPaths int) (EvidencePack, error) {
 		})
 	}
 
-	newPaths := make([]EvidenceNewPath, 0, len(report.NewPaths))
-	for _, ch := range report.NewPaths {
+	newPaths := buildEvidenceNewPaths(report.NewPaths, maxCallPaths)
+	typeArgOnly := buildEvidenceNewPaths(report.TypeArgOnlyPaths, maxCallPaths)
+
+	removed := make([]EvidenceRemovedGrant, 0, len(report.Removed))
+	for _, ch := range report.Removed {
+		removed = append(removed, EvidenceRemovedGrant{
+			Package:     ch.PackageDir,
+			PackageName: ch.PackageName,
+			Capability:  string(ch.Capability),
+			Severity:    ch.Severity.String(),
+		})
+	}
+
+	return EvidencePack{
+		Version: 1,
+		Verdict: verdictStr,
+		Counts: EvidenceCounts{
+			Added:           len(report.Added),
+			Removed:         len(report.Removed),
+			NewPaths:        len(report.NewPaths),
+			TypeArgOnly:     len(report.TypeArgOnlyPaths),
+			IgnoredAdded:    report.IgnoredAdded,
+			IgnoredRemoved:  report.IgnoredRemoved,
+			IgnoredNewPaths: report.IgnoredNewPaths,
+			High:            report.CountsBySeverity[SeverityHigh],
+			Medium:          report.CountsBySeverity[SeverityMedium],
+			Low:             report.CountsBySeverity[SeverityLow],
+		},
+		Modules:        modules,
+		ModuleReplaces: moduleReplaces,
+		Added:          added,
+		NewPaths:       newPaths,
+		TypeArgOnly:    typeArgOnly,
+		Removed:        removed,
+	}, nil
+}
+
+func buildEvidenceNewPaths(changes []CapabilityChange, maxCallPaths int) []EvidenceNewPath {
+	newPaths := make([]EvidenceNewPath, 0, len(changes))
+	for _, ch := range changes {
 		mod := buildEvidenceGrantModule(ch)
 		callPaths, totalPaths, truncated := capEvidenceCallPaths(ch.CallPaths, maxCallPaths)
 
@@ -215,36 +255,7 @@ func buildEvidencePack(report Report, maxCallPaths int) (EvidencePack, error) {
 		})
 	}
 
-	removed := make([]EvidenceRemovedGrant, 0, len(report.Removed))
-	for _, ch := range report.Removed {
-		removed = append(removed, EvidenceRemovedGrant{
-			Package:     ch.PackageDir,
-			PackageName: ch.PackageName,
-			Capability:  string(ch.Capability),
-			Severity:    ch.Severity.String(),
-		})
-	}
-
-	return EvidencePack{
-		Version: 1,
-		Verdict: verdictStr,
-		Counts: EvidenceCounts{
-			Added:           len(report.Added),
-			Removed:         len(report.Removed),
-			NewPaths:        len(report.NewPaths),
-			IgnoredAdded:    report.IgnoredAdded,
-			IgnoredRemoved:  report.IgnoredRemoved,
-			IgnoredNewPaths: report.IgnoredNewPaths,
-			High:            report.CountsBySeverity[SeverityHigh],
-			Medium:          report.CountsBySeverity[SeverityMedium],
-			Low:             report.CountsBySeverity[SeverityLow],
-		},
-		Modules:        modules,
-		ModuleReplaces: moduleReplaces,
-		Added:          added,
-		NewPaths:       newPaths,
-		Removed:        removed,
-	}, nil
+	return newPaths
 }
 
 func buildEvidenceGrantModule(ch CapabilityChange) *EvidenceGrantModule {
